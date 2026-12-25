@@ -31,19 +31,21 @@ func newTable(w io.Writer, align ...tw.Align) *tablewriter.Table {
 var outputFormat string
 
 const (
-	outputFormatPlain = "plain"
-	outputFormatJSON  = "json"
-	outputFormatXML   = "xml"
+	outputFormatVideoIDs = "video-ids"
+	outputFormatPlain    = "plain"
+	outputFormatJSON     = "json"
+	outputFormatXML      = "xml"
 )
 
 var outputFormats = []string{outputFormatPlain, outputFormatJSON, outputFormatXML}
 
-func addFormatFlag(flagSet *pflag.FlagSet) {
-	flagSet.StringVarP(&outputFormat, "format", "f", outputFormatPlain, "The output format ("+strings.Join(outputFormats, "/")+")")
+func addFormatFlag(flagSet *pflag.FlagSet, extraFormats ...string) {
+	formats := append(slices.Clone(outputFormats), extraFormats...)
+	flagSet.StringVarP(&outputFormat, "format", "f", outputFormatPlain, "The output format ("+strings.Join(formats, "/")+")")
 }
 
-func checkOutputFormat() error {
-	if slices.Contains(outputFormats, outputFormat) {
+func checkOutputFormat(extraFormats ...string) error {
+	if slices.Contains(outputFormats, outputFormat) || slices.Contains(extraFormats, outputFormat) {
 		return nil
 	}
 
@@ -52,10 +54,8 @@ func checkOutputFormat() error {
 
 type outputWriter func(w io.Writer) error
 
-func writeOutput(w io.Writer, v any, plainWriter outputWriter) error {
+func writeOutput(w io.Writer, v any, writers map[string]outputWriter) error {
 	switch outputFormat {
-	case outputFormatPlain:
-		return plainWriter(w)
 	case outputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -63,12 +63,16 @@ func writeOutput(w io.Writer, v any, plainWriter outputWriter) error {
 	case outputFormatXML:
 		return xml.NewEncoder(w).Encode(v)
 	default:
-		return errInvalidFormat(outputFormat)
+		writer, ok := writers[outputFormat]
+		if !ok {
+			return errInvalidFormat(outputFormat)
+		}
+		return writer(w)
 	}
 }
 
 type errInvalidFormat string
 
 func (err errInvalidFormat) Error() string {
-	return fmt.Sprintf("invalid output format: %s", outputFormat)
+	return fmt.Sprintf("invalid output format: %s", string(err))
 }
