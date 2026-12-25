@@ -38,8 +38,8 @@ func playerParamsHTTPClient(t *testing.T, handle func(*http.Request) string) *ht
 
 func TestClientPlayerParams(t *testing.T) {
 	defaultInfo := DefaultClient
-	androidInfo := AndroidClient
-	require.Equal(t, androidInfo, defaultInfo)
+	visionOSInfo := VisionOSClient
+	require.Equal(t, visionOSInfo, defaultInfo)
 
 	clients := []struct {
 		name   string
@@ -61,10 +61,10 @@ func TestClientPlayerParams(t *testing.T) {
 					requests++
 					require.Equal(t, http.MethodPost, req.Method)
 					require.Equal(t, "/youtubei/v1/player", req.URL.Path)
-					require.Equal(t, androidInfo.Key, req.URL.Query().Get("key"))
+					require.Equal(t, visionOSInfo.Key, req.URL.Query().Get("key"))
 					require.Equal(t, "3", req.Header.Get("X-YouTube-Client-Name"))
-					require.Equal(t, androidInfo.Version, req.Header.Get("X-YouTube-Client-Version"))
-					require.Equal(t, androidInfo.UserAgent, req.UserAgent())
+					require.Equal(t, visionOSInfo.Version, req.Header.Get("X-YouTube-Client-Version"))
+					require.Equal(t, visionOSInfo.UserAgent, req.UserAgent())
 					require.Equal(t, "application/json", req.Header.Get("Content-Type"))
 					require.Equal(t, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", req.Header.Get("Accept"))
 					require.Equal(t, "https://youtube.com", req.Header.Get("Origin"))
@@ -86,7 +86,8 @@ func TestClientPlayerParams(t *testing.T) {
 					delete(info, "visitorData")
 					require.Equal(t, map[string]any{
 						"hl": "en", "gl": "US", "timeZone": "UTC", "utcOffsetMinutes": float64(0),
-						"clientName": "ANDROID", "clientVersion": androidInfo.Version, "userAgent": androidInfo.UserAgent,
+						"clientName": "VISIONOS", "clientVersion": visionOSInfo.Version,
+						"deviceModel": visionOSInfo.DeviceModel, "userAgent": visionOSInfo.UserAgent,
 					}, info)
 					return `{}`
 				})
@@ -100,7 +101,7 @@ func TestClientPlayerParams(t *testing.T) {
 		}
 	}
 	require.Equal(t, defaultInfo, DefaultClient)
-	require.Equal(t, androidInfo, AndroidClient)
+	require.Equal(t, visionOSInfo, VisionOSClient)
 }
 
 func TestClientPlayerParamsDoesNotAffectPlaylist(t *testing.T) {
@@ -161,8 +162,8 @@ func TestClientPlayerParamsEmbeddedFallback(t *testing.T) {
 	video, err := client.GetVideo("9_MbW9FK1fA")
 	require.NoError(t, err)
 	require.Len(t, video.Formats, 1)
-	require.Equal(t, []string{"ANDROID", "WEB_EMBEDDED_PLAYER"}, names)
+	require.Equal(t, []string{"VISIONOS", "WEB_EMBEDDED_PLAYER"}, names)
 	require.Same(t, &DefaultClient, client.client)
 	require.Equal(t, "2AMB", client.PlayerParams)
-	require.Equal(t, AndroidClient, DefaultClient)
+	require.Equal(t, VisionOSClient, DefaultClient)
 }
