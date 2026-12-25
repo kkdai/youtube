@@ -79,36 +79,48 @@ func getVideoWithFormat(videoID string) (*youtube.Video, *youtube.Format, error)
 		return nil, nil, err
 	}
 
-	itag, _ := strconv.Atoi(outputQuality)
-	formats := video.Formats
+	format, err := selectFormat(video.Formats, outputQuality, mimetype, language)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return video, format, nil
+}
+
+func selectFormat(formats youtube.FormatList, quality, mimetype, language string) (*youtube.Format, error) {
+	itag, _ := strconv.Atoi(quality)
 
 	if language != "" {
-		formats = formats.Language(language)
+		formats = formats.Select(func(f youtube.Format) bool {
+			if strings.HasPrefix(f.MimeType, "video/") && f.AudioChannels == 0 {
+				return true
+			}
+			return f.LanguageDisplayName() == language
+		})
 	}
 	if mimetype != "" {
 		formats = formats.Type(mimetype)
 	}
-	if outputQuality != "" {
-		formats = formats.Quality(outputQuality)
+	if quality != "" {
+		formats = formats.Quality(quality)
 	}
 	if itag > 0 {
 		formats = formats.Itag(itag)
 	}
-	// Non-hd downloads write a single stream. Prefer a muxed format so the
-	// result has audio; video-only adaptive streams also 403 more often.
-	if itag == 0 && !strings.HasPrefix(outputQuality, "hd") {
-		if withAudio := formats.WithAudioChannels(); len(withAudio) > 0 {
-			formats = withAudio
+	// Prefer a muxed video+audio format when available.
+	if itag == 0 && !strings.HasPrefix(quality, "hd") {
+		if muxed := formats.Type("video").WithAudioChannels(); len(muxed) > 0 {
+			formats = muxed
 		}
 	}
-	if formats == nil {
-		return nil, nil, fmt.Errorf("unable to find the specified format")
+	if len(formats) == 0 {
+		return nil, fmt.Errorf("unable to find the specified format")
 	}
 
 	formats.Sort()
 
 	// select the first format
-	return video, &formats[0], nil
+	return &formats[0], nil
 }
 
 func proxyConfigFromEnvironment() *httpproxy.Config {
