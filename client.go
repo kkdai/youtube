@@ -349,7 +349,7 @@ func (c *Client) GetPlaylist(url string) (*Playlist, error) {
 func (c *Client) GetPlaylistContext(ctx context.Context, url string) (*Playlist, error) {
 	c.assureClient()
 
-	id, err := extractPlaylistID(url)
+	id, err := ExtractPlaylistID(url)
 	if err != nil {
 		return nil, fmt.Errorf("extractPlaylistID failed: %w", err)
 	}

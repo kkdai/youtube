@@ -139,6 +139,17 @@ An empty value preserves existing behavior. `"2AMB"` has improved media access i
     youtubedr download -q 18 https://www.youtube.com/watch?v=rFejpH_tAHM
     ```
 
+ * ### Download a playlist
+
+    Download all videos in a playlist using a playlist URL or playlist ID:
+
+    ```shell
+    youtubedr download "https://www.youtube.com/playlist?list=PLqAfPOrmacr963ATEroh67fbvjmTzTEx5"
+    youtubedr download PLqAfPOrmacr963ATEroh67fbvjmTzTEx5
+    ```
+
+    When `-o` is specified, each video is numbered before the file extension (for example, `-o video.mp4` produces `video-1.mp4`, `video-2.mp4`, ...).
+
 ## How it works
 
 - Parse the video ID you input in URL

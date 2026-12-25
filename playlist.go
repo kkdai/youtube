@@ -34,7 +34,8 @@ type PlaylistEntry struct {
 	Thumbnails Thumbnails
 }
 
-func extractPlaylistID(url string) (string, error) {
+// ExtractPlaylistID extracts the playlist ID from a playlist URL or ID string.
+func ExtractPlaylistID(url string) (string, error) {
 	if playlistIDRegex.Match([]byte(url)) {
 		return url, nil
 	}
