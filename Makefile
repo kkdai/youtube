@@ -1,4 +1,6 @@
 FILES_TO_FMT      ?= $(shell find . -path ./vendor -prune -o -name '*.go' -print)
+LOGLEVEL	?= debug
+GOLANGCI_LINT_VERSION ?= v2.15.0
 
 ## help: Show makefile commands
 .PHONY: help
@@ -13,23 +15,21 @@ help: Makefile
 ## build: Build project
 .PHONY: build
 build:
-	goreleaser --rm-dist
+	goreleaser release --clean
 
 ## deps: Ensures fresh go.mod and go.sum
 .PHONY: deps
 deps:
-	@go mod tidy
-	@go mod verify
+	go mod tidy
+	go mod verify
 
 ## lint: Run golangci-lint check
 .PHONY: lint
 lint:
-	@if [ ! -f ./bin/golangci-lint ]; then \
-		curl -sfL https://install.goreleaser.com/github.com/golangci/golangci-lint.sh | sh -s $(GOLANGCI_LINT_VERSION); \
-	fi;
-	@echo "golangci-lint checking..."
-	@./bin/golangci-lint run --deadline=30m --enable=misspell --enable=gosec --enable=gofmt --enable=goimports --enable=golint ./cmd/... ./...
-	@go vet ./...
+	command -v golangci-lint || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	echo "golangci-lint checking..."
+	golangci-lint run --timeout=30m ./cmd/... ./...
+	go vet ./...
 
 ## format: Formats Go code
 .PHONY: format
@@ -40,18 +40,19 @@ format:
 ## test-unit: Run all Youtube Go unit tests
 .PHONY: test-unit
 test-unit:
-	@go test -v -cover ./...
-
+	LOGLEVEL=${LOGLEVEL} go test -v -cover ./...
 
 ## test-integration: Run all Youtube Go integration tests
 .PHONY: test-integration
 test-integration:
-	echo 'mode: atomic' > coverage.out
-	go list ./... | xargs -n1 -I{} sh -c 'go test -race -tags=integration -covermode=atomic -coverprofile=coverage.tmp -coverpkg $(go list ./... | tr "\n" ",") {} && tail -n +2 coverage.tmp >> coverage.out || exit 255'
-	rm coverage.tmp
+	mkdir -p output
+	rm -f output/*
+	LOGLEVEL=${LOGLEVEL} ARTIFACTS=output go test -v -race -covermode=atomic -coverprofile=coverage.out -tags=integration ./...
 
+.PHONY: coverage.out
+coverage.out:
 
 ## clean: Clean files and downloaded videos from builds during development
 .PHONY: clean
 clean:
-	@rm -rf dist *.mp4 *.mkv
+	rm -rf dist *.mp4 *.mkv

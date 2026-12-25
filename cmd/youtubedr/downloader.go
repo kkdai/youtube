@@ -2,34 +2,34 @@ package main
 
 import (
 	"crypto/tls"
-	"errors"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/spf13/pflag"
+	"golang.org/x/net/http/httpproxy"
 
 	"github.com/kkdai/youtube/v2"
 	ytdl "github.com/kkdai/youtube/v2/downloader"
-	"github.com/spf13/pflag"
-	"golang.org/x/net/http/httpproxy"
 )
 
 var (
 	insecureSkipVerify bool   // skip TLS server validation
 	outputQuality      string // itag number or quality string
-	mimetype           string // mimetype
+	mimetype           string
+	language           string
 	downloader         *ytdl.Downloader
 )
 
-func addQualityFlag(flagSet *pflag.FlagSet) {
-	flagSet.StringVarP(&outputQuality, "quality", "q", "", "The itag number or quality label (hd720, medium)")
-}
-
-func addMimeTypeFlag(flagSet *pflag.FlagSet) {
-	flagSet.StringVarP(&mimetype, "mimetype", "m", "mp4", "Mime-Type to filter (mp4, webm, av01, avc1)")
+func addVideoSelectionFlags(flagSet *pflag.FlagSet) {
+	flagSet.StringVarP(&outputQuality, "quality", "q", "medium", "The itag number or quality label (hd720, medium)")
+	flagSet.StringVarP(&mimetype, "mimetype", "m", "", "Mime-Type to filter (mp4, webm, av01, avc1) - applicable if --quality used is quality label")
+	flagSet.StringVarP(&language, "language", "l", "", "Language to filter")
 }
 
 func getDownloader() *ytdl.Downloader {
@@ -37,7 +37,7 @@ func getDownloader() *ytdl.Downloader {
 		return downloader
 	}
 
-	proxyFunc := httpproxy.FromEnvironment().ProxyFunc()
+	proxyFunc := proxyConfigFromEnvironment().ProxyFunc()
 	httpTransport := &http.Transport{
 		// Proxy: http.ProxyFromEnvironment() does not work. Why?
 		Proxy: func(r *http.Request) (uri *url.URL, err error) {
@@ -53,8 +53,10 @@ func getDownloader() *ytdl.Downloader {
 		}).DialContext,
 	}
 
+	youtube.SetLogLevel(logLevel)
+
 	if insecureSkipVerify {
-		log.Println("Skip server certificate verification")
+		youtube.Logger.Info("Skip server certificate verification")
 		httpTransport.TLSClientConfig = &tls.Config{
 			InsecureSkipVerify: true,
 		}
@@ -63,48 +65,70 @@ func getDownloader() *ytdl.Downloader {
 	downloader = &ytdl.Downloader{
 		OutputDir: outputDir,
 	}
-	downloader.Client.Debug = verbose
 	downloader.HTTPClient = &http.Client{Transport: httpTransport}
+	downloader.ChunkSize = youtube.Size2Mb
+	downloader.MaxRoutines = 4
 
 	return downloader
 }
 
-func getVideoWithFormat(id string) (*youtube.Video, *youtube.Format, error) {
+func getVideoWithFormat(videoID string) (*youtube.Video, *youtube.Format, error) {
 	dl := getDownloader()
-	itag, _ := strconv.Atoi(outputQuality)
-
-	video, err := dl.GetVideo(id)
+	video, err := dl.GetVideo(videoID)
 	if err != nil {
 		return nil, nil, err
 	}
 
+	itag, _ := strconv.Atoi(outputQuality)
 	formats := video.Formats
+
+	if language != "" {
+		formats = formats.Language(language)
+	}
 	if mimetype != "" {
 		formats = formats.Type(mimetype)
 	}
-	if len(formats) == 0 {
-		return nil, nil, errors.New("no formats found")
+	if outputQuality != "" {
+		formats = formats.Quality(outputQuality)
+	}
+	if itag > 0 {
+		formats = formats.Itag(itag)
+	}
+	// Non-hd downloads write a single stream. Prefer a muxed format so the
+	// result has audio; video-only adaptive streams also 403 more often.
+	if itag == 0 && !strings.HasPrefix(outputQuality, "hd") {
+		if withAudio := formats.WithAudioChannels(); len(withAudio) > 0 {
+			formats = withAudio
+		}
+	}
+	if formats == nil {
+		return nil, nil, fmt.Errorf("unable to find the specified format")
 	}
 
-	var format *youtube.Format
-	switch {
-	case itag > 0:
-		format = formats.FindByItag(itag)
-		if format == nil {
-			return nil, nil, fmt.Errorf("unable to find format with itag %d", itag)
-		}
+	formats.Sort()
 
-	case outputQuality != "":
-		format = formats.FindByQuality(outputQuality)
-		if format == nil {
-			return nil, nil, fmt.Errorf("unable to find format with quality %s", outputQuality)
-		}
+	// select the first format
+	return video, &formats[0], nil
+}
 
-	default:
-		// select the first format
-		formats.Sort()
-		format = &formats[0]
+func proxyConfigFromEnvironment() *httpproxy.Config {
+	cfg := httpproxy.FromEnvironment()
+	if cfg.HTTPProxy == "" && cfg.HTTPSProxy == "" {
+		if all := firstEnv("ALL_PROXY", "all_proxy"); all != "" {
+			cfg.HTTPProxy = all
+			cfg.HTTPSProxy = all
+		}
 	}
 
-	return video, format, nil
+	return cfg
+}
+
+func firstEnv(keys ...string) string {
+	for _, key := range keys {
+		if value := os.Getenv(key); value != "" {
+			return value
+		}
+	}
+
+	return ""
 }

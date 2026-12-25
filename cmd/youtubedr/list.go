@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 
-	"github.com/olekukonko/tablewriter"
 	"github.com/spf13/cobra"
 )
 
@@ -22,10 +20,10 @@ var (
 		Use:   "list",
 		Short: "Print metadata of the desired playlist",
 		Args:  cobra.ExactArgs(1),
-		PreRunE: func(cmd *cobra.Command, args []string) error {
-			return checkOutputFormat()
+		PreRunE: func(_ *cobra.Command, _ []string) error {
+			return checkOutputFormat(outputFormatVideoIDs)
 		},
-		Run: func(cmd *cobra.Command, args []string) {
+		Run: func(_ *cobra.Command, args []string) {
 			playlist, err := getDownloader().GetPlaylist(args[0])
 			exitOnError(err)
 
@@ -43,47 +41,51 @@ var (
 			}
 
 			exitOnError(writeOutput(os.Stdout, &playlistInfo, map[string]outputWriter{
-				outputFormatPlain: func(w io.Writer) {
-					writePlaylistOutput(w, &playlistInfo)
+				outputFormatPlain: func(w io.Writer) error {
+					return writePlaylistOutput(w, &playlistInfo)
 				},
-				outputVideoIds: func(w io.Writer) {
-					writePlaylistVideoIdsOutput(w, &playlistInfo)
+				outputFormatVideoIDs: func(w io.Writer) error {
+					return writePlaylistVideoIDsOutput(w, &playlistInfo)
 				},
 			}))
 		},
 	}
 )
 
-func writePlaylistVideoIdsOutput(w io.Writer, info *PlaylistInfo) {
-	var ids []string
+func writePlaylistVideoIDsOutput(w io.Writer, info *PlaylistInfo) error {
 	for _, v := range info.Videos {
-		ids = append(ids, v.ID)
+		if _, err := fmt.Fprintln(w, v.ID); err != nil {
+			return err
+		}
 	}
-	fmt.Println(strings.Join(ids, " "))
+	return nil
 }
 
-func writePlaylistOutput(w io.Writer, info *PlaylistInfo) {
+func writePlaylistOutput(w io.Writer, info *PlaylistInfo) error {
 	fmt.Println("Title:      ", info.Title)
 	fmt.Println("Author:     ", info.Author)
 	fmt.Println("# Videos:   ", len(info.Videos))
 	fmt.Println()
 
-	table := tablewriter.NewWriter(w)
-	table.SetAutoWrapText(false)
-	table.SetHeader([]string{"ID", "Author", "Title", "Duration"})
+	table := newTable(w)
+	table.Header("ID", "AUTHOR", "TITLE", "DURATION")
 
 	for _, vid := range info.Videos {
-		table.Append([]string{
+		err := table.Append([]string{
 			vid.ID,
 			vid.Author,
 			vid.Title,
 			fmt.Sprintf("%v", vid.Duration),
 		})
+		if err != nil {
+			return err
+		}
 	}
-	table.Render()
+
+	return table.Render()
 }
 
 func init() {
 	rootCmd.AddCommand(listCmd)
-	addFormatFlag(listCmd.Flags())
+	addFormatFlag(listCmd.Flags(), outputFormatVideoIDs)
 }
