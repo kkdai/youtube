@@ -160,6 +160,12 @@ An empty value preserves existing behavior. `"2AMB"` has improved media access i
     youtubedr captions -l en -f vtt -d ./subs https://www.youtube.com/watch?v=T9aRN5JkmL8
     ```
 
+ * ### List video IDs in a playlist and download with xargs
+
+    ```shell
+    youtubedr list -f video-ids <playlist> | xargs -n1 youtubedr download --
+    ```
+
 ## How it works
 
 - Parse the video ID you input in URL
