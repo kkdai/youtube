@@ -24,7 +24,8 @@ var rootCmd = &cobra.Command{
 	Long: `This tool is meant to be used to download CC0 licenced content, we do not support nor recommend using it for illegal activities.
 
 Use HTTPS_PROXY, HTTP_PROXY, or ALL_PROXY (also lowercase) to set a proxy for requests to YouTube.
-HTTPS_PROXY / HTTP_PROXY take precedence over ALL_PROXY / all_proxy.
+HTTPS_PROXY / HTTP_PROXY take precedence over ALL_PROXY / all_proxy for their respective schemes.
+YouTube uses HTTPS, so HTTP_PROXY alone does not affect requests to YouTube.
 The proxy type is determined by the proxy URL scheme.
 "http", "https", and "socks5" are supported. If the scheme is empty, "http" is assumed.`,
 	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
