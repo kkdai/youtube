@@ -150,6 +150,11 @@ An empty value preserves existing behavior. `"2AMB"` has improved media access i
 
     When `-o` is specified, each video is numbered before the file extension (for example, `-o video.mp4` produces `video-1.mp4`, `video-2.mp4`, ...).
 
+ * ### List video IDs in a playlist and download with xargs
+
+    ```shell
+    youtubedr list -f video-ids <playlist> | xargs -n1 youtubedr download --
+    ```
 ## How it works
 
 - Parse the video ID you input in URL
