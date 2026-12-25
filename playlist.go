@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	playlistIDRegex    = regexp.MustCompile("^[A-Za-z0-9_-]{13,42}$")
-	playlistInURLRegex = regexp.MustCompile("[&?]list=([A-Za-z0-9_-]{13,42})(&.*)?$")
+	playlistIDRegex    = regexp.MustCompile("^[A-Za-z0-9_-]{13,64}$")
+	playlistInURLRegex = regexp.MustCompile("[&?]list=([A-Za-z0-9_-]{13,64})(&.*)?$")
 )
 
 type Playlist struct {
@@ -34,7 +34,8 @@ type PlaylistEntry struct {
 	Thumbnails Thumbnails
 }
 
-func extractPlaylistID(url string) (string, error) {
+// ExtractPlaylistID extracts the playlist ID from a playlist URL or ID string.
+func ExtractPlaylistID(url string) (string, error) {
 	if playlistIDRegex.Match([]byte(url)) {
 		return url, nil
 	}
