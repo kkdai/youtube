@@ -98,7 +98,7 @@ func selectFormat(formats youtube.FormatList, quality, mimetype, language string
 			return f.LanguageDisplayName() == language
 		})
 	}
-	if mimetype != "" {
+	if mimetype != "" && itag == 0 {
 		formats = formats.Type(mimetype)
 	}
 	if quality != "" {
@@ -125,9 +125,11 @@ func selectFormat(formats youtube.FormatList, quality, mimetype, language string
 
 func proxyConfigFromEnvironment() *httpproxy.Config {
 	cfg := httpproxy.FromEnvironment()
-	if cfg.HTTPProxy == "" && cfg.HTTPSProxy == "" {
-		if all := firstEnv("ALL_PROXY", "all_proxy"); all != "" {
+	if all := firstEnv("ALL_PROXY", "all_proxy"); all != "" {
+		if cfg.HTTPProxy == "" {
 			cfg.HTTPProxy = all
+		}
+		if cfg.HTTPSProxy == "" {
 			cfg.HTTPSProxy = all
 		}
 	}
