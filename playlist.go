@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	playlistIDRegex    = regexp.MustCompile("^[A-Za-z0-9_-]{13,42}$")
-	playlistInURLRegex = regexp.MustCompile("[&?]list=([A-Za-z0-9_-]{13,42})(&.*)?$")
+	playlistIDRegex    = regexp.MustCompile("^[A-Za-z0-9_-]{13,64}$")
+	playlistInURLRegex = regexp.MustCompile("[&?]list=([A-Za-z0-9_-]{13,64})(&.*)?$")
 )
 
 type Playlist struct {

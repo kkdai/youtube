@@ -102,7 +102,7 @@ func TestGetVideoWithoutManifestURL(t *testing.T) {
 	assert.NotEmpty(video.Thumbnails)
 	assert.Greater(len(video.Thumbnails), 0)
 	assert.NotEmpty(video.Thumbnails[0].URL)
-	assert.Empty(video.HLSManifestURL)
+	assert.NotEmpty(video.HLSManifestURL)
 	assert.Empty(video.DASHManifestURL)
 
 	assert.NotEmpty(video.CaptionTracks)

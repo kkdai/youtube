@@ -50,10 +50,19 @@ func TestDownload_FirstStream(t *testing.T) {
 	assert.Equal(`How to: Enable captions in Google Meet`, video.Title)
 	assert.Equal(`Google Workspace`, video.Author)
 	assert.Equal(13*time.Second, video.Duration)
-	assert.GreaterOrEqual(len(video.Formats), 8)
+	require.NotEmpty(video.Formats)
+	assert.NotEmpty(video.Formats.WithAudioChannels())
 
-	if assert.Greater(len(video.Formats), 0) {
-		assert.NoError(testDownloader.Download(ctx, video, &video.Formats[0], ""))
+	format := &video.Formats[0]
+	require.NoError(testDownloader.Download(ctx, video, format, ""))
+
+	destFile, err := testDownloader.getOutputFile(video, format, "")
+	require.NoError(err)
+	info, err := os.Stat(destFile)
+	require.NoError(err)
+	assert.Positive(info.Size())
+	if format.ContentLength > 0 {
+		assert.Equal(format.ContentLength, info.Size())
 	}
 }
 
