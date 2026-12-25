@@ -104,8 +104,8 @@ func TestDownload_Regular(t *testing.T) {
 		{
 			name:       "Format",
 			url:        "https://www.youtube.com/watch?v=54e6lBE3BoQ",
-			outputFile: "muxedstream_test.mp4",
-			itagNo:     18,
+			outputFile: "hd720_test.mp4",
+			itagNo:     136,
 		},
 		{
 			name:       "AdaptiveFormat_video",
@@ -140,7 +140,7 @@ func TestDownload_Regular(t *testing.T) {
 				require.NotEmpty(formats)
 			}
 
-			url, err := testClient.GetStreamURL(video, &video.Formats[0])
+			url, err := testClient.GetStreamURL(video, &formats[0])
 			require.NoError(err)
 			require.NotEmpty(url)
 		})

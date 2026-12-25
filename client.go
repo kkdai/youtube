@@ -34,9 +34,9 @@ const ContentPlaybackNonceAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop
 
 var ErrNoFormat = errors.New("no video format provided")
 
-// DefaultClient type to use. Android VR only serves a prefix of googlevideo
-// streams (HTTP 403 on the tail); the android_sdkless client returns full URLs.
-var DefaultClient = AndroidClient
+// DefaultClient is the client used when none is specified. VisionOS serves
+// full googlevideo streams without HTTP 403 on the tail.
+var DefaultClient = VisionOSClient
 
 // Client offers methods to download video metadata and video streams.
 type Client struct {
@@ -245,6 +245,13 @@ var (
 		Key:       "",
 		UserAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
 	}
+
+	VisionOSClient = ClientInfo{
+		Name:        "VISIONOS",
+		Version:     "1.02",
+		DeviceModel: "RealityDevice17,1",
+		UserAgent:   "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+	}
 )
 
 func (c *Client) videoDataByInnertube(ctx context.Context, id string) ([]byte, error) {
@@ -347,14 +354,27 @@ func (c *Client) GetPlaylistContext(ctx context.Context, url string) (*Playlist,
 		return nil, fmt.Errorf("extractPlaylistID failed: %w", err)
 	}
 
-	data := prepareInnertubePlaylistData(id, false, *c.client)
-	body, err := c.httpPostBodyBytes(ctx, "https://www.youtube.com/youtubei/v1/browse?key="+c.client.Key, data)
+	playlistClient := c
+	if c.client.Name == VisionOSClient.Name {
+		// VisionOS includes unavailable ([Private]/[Deleted]) entries in playlist
+		// browse responses; use a copy with AndroidClient so callers get playable items.
+		cp := *c
+		cp.client = &AndroidClient
+		playlistClient = &cp
+		defer func() {
+			c.consentID = cp.consentID
+			c.visitorId = cp.visitorId
+		}()
+	}
+
+	data := prepareInnertubePlaylistData(id, false, *playlistClient.client)
+	body, err := playlistClient.httpPostBodyBytes(ctx, "https://www.youtube.com/youtubei/v1/browse?key="+playlistClient.client.Key, data)
 	if err != nil {
 		return nil, err
 	}
 
 	p := &Playlist{ID: id}
-	return p, p.parsePlaylistInfo(ctx, c, body)
+	return p, p.parsePlaylistInfo(ctx, playlistClient, body)
 }
 
 func (c *Client) VideoFromPlaylistEntry(entry *PlaylistEntry) (*Video, error) {
