@@ -1,10 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 )
 
@@ -23,14 +27,16 @@ Use HTTPS_PROXY, HTTP_PROXY, or ALL_PROXY (also lowercase) to set a proxy for re
 HTTPS_PROXY / HTTP_PROXY take precedence over ALL_PROXY / all_proxy.
 The proxy type is determined by the proxy URL scheme.
 "http", "https", and "socks5" are supported. If the scheme is empty, "http" is assumed.`,
-	// Uncomment the following line if your bare application
-	// has an action associated with it:
-	//	Run: func(cmd *cobra.Command, args []string) { },
+	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+		v := viper.GetViper()
+		if err := loadConfig(v, cfgFile); err != nil {
+			return err
+		}
+		return applyConfigFlags(cmd, v)
+	},
 }
 
 func init() {
-	cobra.OnInitialize(initConfig)
-
 	// Here you will define your flags and configuration settings.
 	// Cobra supports persistent flags, which, if defined here,
 	// will be global for your application.
@@ -40,28 +46,68 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&insecureSkipVerify, "insecure", false, "Skip TLS server certificate verification")
 }
 
-// initConfig reads in config file and ENV variables if set.
-func initConfig() {
-	if cfgFile != "" {
-		// Use config file from the flag.
-		viper.SetConfigFile(cfgFile)
+// loadConfig reads the config file if present. Missing default config is ignored;
+// explicit --config errors and parse errors are returned.
+func loadConfig(v *viper.Viper, path string) error {
+	if path != "" {
+		v.SetConfigFile(path)
 	} else {
-		// Find home directory.
 		home, err := os.UserHomeDir()
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
 
-		// Search config in home directory with name ".youtube" (without extension).
-		viper.AddConfigPath(home)
-		viper.SetConfigName(".youtubedr")
+		v.AddConfigPath(home)
+		v.SetConfigName(".youtubedr")
 	}
 
-	viper.AutomaticEnv() // read in environment variables that match
-
-	// If a config file is found, read it in.
-	if err := viper.ReadInConfig(); err == nil {
-		fmt.Println("Using config file:", viper.ConfigFileUsed())
+	if err := v.ReadInConfig(); err != nil {
+		var notFound viper.ConfigFileNotFoundError
+		if path == "" && errors.As(err, &notFound) {
+			return nil
+		}
+		return err
 	}
+
+	fmt.Fprintln(os.Stderr, "Using config file:", v.ConfigFileUsed())
+	return nil
+}
+
+func applyConfigFlags(cmd *cobra.Command, v *viper.Viper) error {
+	var errs []error
+	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		if f.Changed || f.Name == "config" || !v.InConfig(f.Name) {
+			return
+		}
+		var val string
+		if raw := v.Get(f.Name); raw != nil {
+			val = fmt.Sprintf("%v", raw)
+		}
+		if f.Name == "directory" {
+			expanded, err := expandHomeDir(val)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("config %q: %w", f.Name, err))
+				return
+			}
+			val = expanded
+		}
+		if err := cmd.Flags().Set(f.Name, val); err != nil {
+			errs = append(errs, fmt.Errorf("config %q: %w", f.Name, err))
+		}
+	})
+	return errors.Join(errs...)
+}
+
+func expandHomeDir(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if path == "~" {
+		return home, nil
+	}
+	return filepath.Join(home, path[2:]), nil
 }

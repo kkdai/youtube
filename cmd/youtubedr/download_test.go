@@ -179,3 +179,56 @@ func TestDownloadPlaylistEntries_ContinuesOnErrorAndComputesIndependentNames(t *
 	require.ErrorIs(t, err, errBoom)
 	require.Contains(t, err.Error(), "vid2")
 }
+
+func TestShouldDownloadComposite(t *testing.T) {
+	videoOnly := &youtube.Format{ItagNo: 134, MimeType: `video/mp4; codecs="avc1.4d401e"`, AudioChannels: 0}
+	videoOnlyWebm := &youtube.Format{ItagNo: 243, MimeType: `video/webm; codecs="vp9"`, AudioChannels: 0}
+	muxed := &youtube.Format{ItagNo: 18, MimeType: `video/mp4; codecs="avc1.42001E, mp4a.40.2"`, AudioChannels: 2}
+	audioOnly := &youtube.Format{ItagNo: 140, MimeType: `audio/mp4; codecs="mp4a.40.2"`, AudioChannels: 2}
+
+	tests := []struct {
+		name    string
+		quality string
+		format  *youtube.Format
+		want    bool
+	}{
+		{name: "explicit audio itag", quality: "140", format: audioOnly, want: false},
+		{name: "explicit video-only itag", quality: "134", format: videoOnly, want: false},
+		{name: "explicit muxed itag", quality: "18", format: muxed, want: false},
+		{name: "hd720 keeps composite even if muxed", quality: "hd720", format: muxed, want: true},
+		{name: "hd1080 video-only", quality: "hd1080", format: videoOnly, want: true},
+		{name: "default medium video-only", quality: "medium", format: videoOnly, want: true},
+		{name: "default medium webm video-only", quality: "medium", format: videoOnlyWebm, want: true},
+		{name: "default medium muxed stays single stream", quality: "medium", format: muxed, want: false},
+		{name: "empty quality video-only", quality: "", format: videoOnly, want: true},
+		{name: "1080p label video-only", quality: "1080p", format: videoOnly, want: true},
+		{name: "empty quality audio-only stays single stream", quality: "", format: audioOnly, want: false},
+		{name: "tiny quality audio-only stays single stream", quality: "tiny", format: audioOnly, want: false},
+		{name: "nil format", quality: "medium", format: nil, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, shouldDownloadComposite(tc.quality, tc.format))
+		})
+	}
+}
+
+func TestCheckFFMPEG_Missing(t *testing.T) {
+	t.Setenv("PATH", "")
+
+	err := checkFFMPEG()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "ffmpeg")
+	require.Contains(t, err.Error(), "-q <itag>")
+}
+
+func TestDownloadArg_PlaylistToStdoutFails(t *testing.T) {
+	orig := outputFile
+	t.Cleanup(func() { outputFile = orig })
+	outputFile = "-"
+
+	err := downloadArg("PLqAfPOrmacr963ATEroh67fbvjmTzTEx5")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "playlist")
+}

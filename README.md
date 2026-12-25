@@ -59,12 +59,25 @@ youtubedr download rFejpH_tAHM
 youtubedr download https://www.youtube.com/watch?v=rFejpH_tAHM
 ```
 
+`ffmpeg` is required on `PATH` for default video downloads, because YouTube serves separate video and audio streams that `youtubedr` merges automatically. To download a single stream without `ffmpeg`, pass an explicit itag (for example, `-q 140`).
+
 Video IDs can start with a dash (e.g. `-9BsEvS2uHU`), which would otherwise be parsed as a flag.
 Put `--` before the ID, after any flags, or pass the full URL instead:
 
 ```shell
 youtubedr download -q hd720 -- -9BsEvS2uHU
 youtubedr download "https://www.youtube.com/watch?v=-9BsEvS2uHU"
+```
+
+### Configuration file
+
+Default flag values can be placed in `~/.youtubedr.yaml` (or another file via `--config`), using flag names as keys. Command-line flags always take precedence.
+
+```yaml
+quality: hd720
+mimetype: avc1
+directory: ~/Downloads
+log-level: warn
 ```
 
 ### Use this package in your golang program
@@ -113,22 +126,18 @@ An empty value preserves existing behavior. `"2AMB"` has improved media access i
 
 	```
 	youtubedr download -d ./ -o simplicity-is-complicated.mp4 https://www.youtube.com/watch?v=rFejpH_tAHM
+	youtubedr download -o - https://www.youtube.com/watch?v=rFejpH_tAHM | mpv -
 	```
 
- * ### Download video with specific quality
+ * ### Download video with specific quality and codec
 
-	Download video from [dotGo 2015 - Rob Pike - Simplicity is Complicated](https://www.youtube.com/watch?v=rFejpH_tAHM) with specific quality
+	Download video from [dotGo 2015 - Rob Pike - Simplicity is Complicated](https://www.youtube.com/watch?v=rFejpH_tAHM) with specific quality or codec (`-m` filters by container or codec such as `mp4`, `webm`, `avc1`, `av01`):
 
-	```
+	```shell
 	youtubedr download -q medium https://www.youtube.com/watch?v=rFejpH_tAHM
+	youtubedr download -q hd720 -m avc1 https://www.youtube.com/watch?v=rFejpH_tAHM
+	youtubedr download -q hd1080 https://www.youtube.com/watch?v=rFejpH_tAHM
 	```
-
-   #### Special case by quality hd1080:
-   Installation of ffmpeg is necessary for hd1080
-   ```
-   ffmpeg   //check ffmpeg is installed, if not please download ffmpeg and set to your PATH.
-   youtubedr download -q hd1080 https://www.youtube.com/watch?v=rFejpH_tAHM
-   ```
 
 
  * ### Download video with specific itag
@@ -152,15 +161,10 @@ An empty value preserves existing behavior. `"2AMB"` has improved media access i
 
 ## How it works
 
-- Parse the video ID you input in URL
-	- ex: `https://www.youtube.com/watch?v=rFejpH_tAHM`, the video id is `rFejpH_tAHM`
-- Get video information via video id.
-	- Use URL: `http://youtube.com/get_video_info?video_id=`
-- Parse and decode video information.
-	- Download URL in "url="
-	- title in "title="
-- Download video from URL
-	- Need the string combination of "url"
+- Parse the video ID from the URL or argument.
+- Fetch video metadata and stream formats from YouTube's Innertube Player API.
+- Select the requested video/audio formats by quality, MIME type/codec, language, or itag.
+- Download streams in parallel HTTP range chunks, merging video and audio with `ffmpeg` when separate streams are used.
 
 ## Inspired
 - [https://github.com/ytdl-org/youtube-dl](https://github.com/ytdl-org/youtube-dl)
