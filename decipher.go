@@ -1,55 +1,94 @@
 package youtube
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net/url"
 	"regexp"
 	"strconv"
+
+	"github.com/dop251/goja"
 )
 
 func (c *Client) decipherURL(ctx context.Context, videoID string, cipher string) (string, error) {
-	queryParams, err := url.ParseQuery(cipher)
+	params, err := url.ParseQuery(cipher)
 	if err != nil {
 		return "", err
 	}
 
-	/* eg:
-	    extract decipher from  https://youtube.com/s/player/4fbb4d5b/player_ias.vflset/en_US/base.js
+	uri, err := url.Parse(params.Get("url"))
+	if err != nil {
+		return "", err
+	}
+	query := uri.Query()
 
-	    var Mt={
-		splice:function(a,b){a.splice(0,b)},
-		reverse:function(a){a.reverse()},
-		EQ:function(a,b){var c=a[0];a[0]=a[b%a.length];a[b%a.length]=c}};
-
-		a=a.split("");
-		Mt.splice(a,3);
-		Mt.EQ(a,39);
-		Mt.splice(a,2);
-		Mt.EQ(a,1);
-		Mt.splice(a,1);
-		Mt.EQ(a,35);
-		Mt.EQ(a,51);
-		Mt.splice(a,2);
-		Mt.reverse(a,52);
-		return a.join("")
-	*/
-
-	operations, err := c.parseDecipherOpsWithCache(ctx, videoID)
+	config, err := c.getPlayerConfig(ctx, videoID)
 	if err != nil {
 		return "", err
 	}
 
-	// apply operations
-	bs := []byte(queryParams.Get("s"))
-	for _, op := range operations {
-		bs = op(bs)
+	// decrypt s-parameter
+	bs, err := config.decrypt([]byte(params.Get("s")))
+	if err != nil {
+		return "", err
+	}
+	query.Add(params.Get("sp"), string(bs))
+
+	query, err = c.decryptNParam(config, query)
+	if err != nil {
+		return "", err
 	}
 
-	decipheredURL := fmt.Sprintf("%s&%s=%s", queryParams.Get("url"), queryParams.Get("sp"), string(bs))
-	return decipheredURL, nil
+	uri.RawQuery = query.Encode()
+
+	return uri.String(), nil
+}
+
+// see https://github.com/kkdai/youtube/pull/244
+func (c *Client) unThrottle(ctx context.Context, videoID string, urlString string) (string, error) {
+	config, err := c.getPlayerConfig(ctx, videoID)
+	if err != nil {
+		return "", err
+	}
+
+	uri, err := url.Parse(urlString)
+	if err != nil {
+		return "", err
+	}
+
+	// for debugging
+	if artifactsFolder != "" {
+		writeArtifact("video-"+videoID+".url", []byte(uri.String()))
+	}
+
+	query, err := c.decryptNParam(config, uri.Query())
+	if err != nil {
+		return "", err
+	}
+
+	uri.RawQuery = query.Encode()
+	return uri.String(), nil
+}
+
+func (c *Client) decryptNParam(config playerConfig, query url.Values) (url.Values, error) {
+	// decrypt n-parameter
+	nSig := query.Get("n")
+	log := Logger.With("n", nSig)
+
+	if nSig != "" {
+		nDecoded, err := config.decodeNsig(nSig)
+		if err != nil {
+			return nil, fmt.Errorf("unable to decode nSig: %w", err)
+		}
+		query.Set("n", nDecoded)
+		log = log.With("decoded", nDecoded)
+	}
+
+	log.Debug("nParam")
+
+	return query, nil
 }
 
 const (
@@ -66,9 +105,8 @@ const (
 )
 
 var (
-	basejsPattern = regexp.MustCompile(`(/s/player/\w+/player_ias.vflset/\w+/base.js)`)
-
-	actionsObjRegexp = regexp.MustCompile(fmt.Sprintf(
+	nFunctionNameRegexp = regexp.MustCompile("\\.get\\(\"n\"\\)\\)&&\\(b=([a-zA-Z0-9$]{0,3})\\[(\\d+)\\](.+)\\|\\|([a-zA-Z0-9]{0,3})")
+	actionsObjRegexp    = regexp.MustCompile(fmt.Sprintf(
 		"var (%s)=\\{((?:(?:%s%s|%s%s|%s%s),?\\n?)+)\\};", jsvarStr, jsvarStr, swapStr, jsvarStr, spliceStr, jsvarStr, reverseStr))
 
 	actionsFuncRegexp = regexp.MustCompile(fmt.Sprintf(
@@ -83,27 +121,129 @@ var (
 	swapRegexp    = regexp.MustCompile(fmt.Sprintf("(?m)(?:^|,)(%s)%s", jsvarStr, swapStr))
 )
 
-func (c *Client) parseDecipherOps(ctx context.Context, videoID string) (operations []DecipherOperation, err error) {
-	embedURL := fmt.Sprintf("https://youtube.com/embed/%s?hl=en", videoID)
-	embedBody, err := c.httpGetBodyBytes(ctx, embedURL)
+func (config playerConfig) decodeNsig(encoded string) (string, error) {
+	fBody, err := config.getNFunction()
+	if err != nil {
+		return "", err
+	}
+
+	return evalJavascript(fBody, encoded)
+}
+
+func evalJavascript(jsFunction, arg string) (string, error) {
+	const myName = "myFunction"
+
+	vm := goja.New()
+	_, err := vm.RunString(myName + "=" + jsFunction)
+	if err != nil {
+		return "", err
+	}
+
+	var output func(string) string
+	err = vm.ExportTo(vm.Get(myName), &output)
+	if err != nil {
+		return "", err
+	}
+
+	return output(arg), nil
+}
+
+func (config playerConfig) getNFunction() (string, error) {
+	nameResult := nFunctionNameRegexp.FindSubmatch(config)
+	if len(nameResult) == 0 {
+		return "", errors.New("unable to extract n-function name")
+	}
+
+	var name string
+	if idx, _ := strconv.Atoi(string(nameResult[2])); idx == 0 {
+		name = string(nameResult[4])
+	} else {
+		name = string(nameResult[1])
+	}
+
+	return config.extraFunction(name)
+
+}
+
+func (config playerConfig) extraFunction(name string) (string, error) {
+	// find the beginning of the function
+	def := []byte(name + "=function(")
+	start := bytes.Index(config, def)
+	if start < 1 {
+		return "", fmt.Errorf("unable to extract n-function body: looking for '%s'", def)
+	}
+
+	// start after the first curly bracket
+	pos := start + bytes.IndexByte(config[start:], '{') + 1
+
+	var strChar byte
+
+	// find the bracket closing the function
+	for brackets := 1; brackets > 0; pos++ {
+		b := config[pos]
+		switch b {
+		case '{':
+			if strChar == 0 {
+				brackets++
+			}
+		case '}':
+			if strChar == 0 {
+				brackets--
+			}
+		case '`', '"', '\'':
+			if config[pos-1] == '\\' && config[pos-2] != '\\' {
+				continue
+			}
+			switch strChar {
+			case 0:
+				strChar = b
+			case b:
+				strChar = 0
+			}
+		}
+	}
+
+	return string(config[start:pos]), nil
+}
+
+func (config playerConfig) decrypt(cyphertext []byte) ([]byte, error) {
+	operations, err := config.parseDecipherOps()
 	if err != nil {
 		return nil, err
 	}
 
-	// example: /s/player/f676c671/player_ias.vflset/en_US/base.js
-	escapedBasejsURL := string(basejsPattern.Find(embedBody))
-	if escapedBasejsURL == "" {
-		log.Println("playerConfig:", string(embedBody))
-		return nil, errors.New("unable to find basejs URL in playerConfig")
+	// apply operations
+	bs := []byte(cyphertext)
+	for _, op := range operations {
+		bs = op(bs)
 	}
 
-	basejsBody, err := c.httpGetBodyBytes(ctx, "https://youtube.com"+escapedBasejsURL)
-	if err != nil {
-		return nil, err
-	}
+	return bs, nil
+}
 
-	objResult := actionsObjRegexp.FindSubmatch(basejsBody)
-	funcResult := actionsFuncRegexp.FindSubmatch(basejsBody)
+/*
+parses decipher operations from https://youtube.com/s/player/4fbb4d5b/player_ias.vflset/en_US/base.js
+
+var Mt={
+splice:function(a,b){a.splice(0,b)},
+reverse:function(a){a.reverse()},
+EQ:function(a,b){var c=a[0];a[0]=a[b%a.length];a[b%a.length]=c}};
+
+a=a.split("");
+Mt.splice(a,3);
+Mt.EQ(a,39);
+Mt.splice(a,2);
+Mt.EQ(a,1);
+Mt.splice(a,1);
+Mt.EQ(a,35);
+Mt.EQ(a,51);
+Mt.splice(a,2);
+Mt.reverse(a,52);
+return a.join("")
+*/
+func (config playerConfig) parseDecipherOps() (operations []DecipherOperation, err error) {
+	objResult := actionsObjRegexp.FindSubmatch(config)
+	funcResult := actionsFuncRegexp.FindSubmatch(config)
 	if len(objResult) < 3 || len(funcResult) < 2 {
 		return nil, fmt.Errorf("error parsing signature tokens (#obj=%d, #func=%d)", len(objResult), len(funcResult))
 	}
@@ -124,7 +264,7 @@ func (c *Client) parseDecipherOps(ctx context.Context, videoID string) (operatio
 		swapKey = string(result[1])
 	}
 
-	regex, err := regexp.Compile(fmt.Sprintf("(?:a=)?%s\\.(%s|%s|%s)\\(a,(\\d+)\\)", obj, reverseKey, spliceKey, swapKey))
+	regex, err := regexp.Compile(fmt.Sprintf("(?:a=)?%s\\.(%s|%s|%s)\\(a,(\\d+)\\)", regexp.QuoteMeta(string(obj)), regexp.QuoteMeta(reverseKey), regexp.QuoteMeta(spliceKey), regexp.QuoteMeta(swapKey)))
 	if err != nil {
 		return nil, err
 	}
@@ -143,22 +283,4 @@ func (c *Client) parseDecipherOps(ctx context.Context, videoID string) (operatio
 		}
 	}
 	return ops, nil
-}
-
-func (c *Client) parseDecipherOpsWithCache(ctx context.Context, videoID string) (operations []DecipherOperation, err error) {
-	if c.decipherOpsCache == nil {
-		c.decipherOpsCache = NewSimpleCache()
-	}
-
-	if ops := c.decipherOpsCache.Get(videoID); ops != nil {
-		return ops, nil
-	}
-
-	ops, err := c.parseDecipherOps(ctx, videoID)
-	if err != nil {
-		return nil, err
-	}
-
-	c.decipherOpsCache.Set(videoID, ops)
-	return ops, err
 }

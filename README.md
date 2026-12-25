@@ -8,30 +8,30 @@ Download Youtube Video in Golang
 [![](https://goreportcard.com/badge/github.com/kkdai/youtube)](https://goreportcard.com/badge/github.com/kkdai/youtube)
 
 
-This package is a Youtube video download package, for more detail refer [https://github.com/rg3/youtube-dl](https://github.com/rg3/youtube-dl) for more download options.
+This package is a Youtube video download package, for more detail refer [https://github.com/ytdl-org/youtube-dl](https://github.com/ytdl-org/youtube-dl) for more download options.
 
 This tool is meant to be used to download CC0 licenced content, we do not support nor recommend using it for illegal activities.
 
 ## Overview
-  * [Install](#install)
+  * [Install](#installation)
   * [Usage](#usage)
-  * [Options](#options)
   * [Example: Download video from \[dotGo 2015 - Rob Pike - Simplicity is Complicated\]](#download-dotGo-2015-rob-pike-video)
 
 ## Installation
 
-### Install via go get
+### Run Manually
 
 ```shell
-go get github.com/kkdai/youtube/v2
+git clone https://github.com/kkdai/youtube.git && cd youtube
+go run ./cmd/youtubedr
 ```
 
-### From source code
+### Install via Go
+
+Please ensure you have installed Go 1.26 or later.
 
 ```shell
-git clone https://github.com/kkdai/youtube.git
-cd youtube
-go run ./cmd/youtubedr
+go install github.com/kkdai/youtube/v2/cmd/youtubedr@latest
 ```
 
 ### Mac
@@ -55,20 +55,35 @@ pkg install youtubedr
 It's really simple to use, just get the video id from youtube url - ex: `https://www.youtube.com/watch?v=rFejpH_tAHM`, the video id is `rFejpH_tAHM`
 
 ```shell
-$ youtubedr download QAGDGja7kbs
-$ youtubedr download https://www.youtube.com/watch?v=rFejpH_tAHM
+youtubedr download rFejpH_tAHM
+youtubedr download https://www.youtube.com/watch?v=rFejpH_tAHM
 ```
 
+Video IDs can start with a dash (e.g. `-9BsEvS2uHU`), which would otherwise be parsed as a flag.
+Put `--` before the ID, after any flags, or pass the full URL instead:
+
+```shell
+youtubedr download -q hd720 -- -9BsEvS2uHU
+youtubedr download "https://www.youtube.com/watch?v=-9BsEvS2uHU"
+```
 
 ### Use this package in your golang program
 
 Please check out the [example_test.go](example_test.go) for example code.
 
+`PlayerParams` optionally sets the opaque `params` value in Innertube Player API requests:
+
+```go
+client := youtube.Client{
+    PlayerParams: "2AMB",
+}
+```
+
+An empty value preserves existing behavior. `"2AMB"` has improved media access in some Android-client scenarios; its effect can vary by client and video.
+
 
 ## Example:
  * ### Get information of dotGo-2015-rob-pike video for downloading
-
-    `go get github.com/kkdai/youtube/v2/youtubedr`
 
     Download video from [dotGo 2015 - Rob Pike - Simplicity is Complicated](https://www.youtube.com/watch?v=rFejpH_tAHM)
 
@@ -86,8 +101,6 @@ Please check out the [example_test.go](example_test.go) for example code.
     ```
  * ### Download dotGo-2015-rob-pike-video
 
-    `go get github.com/kkdai/youtube/v2/youtubedr`
-
     Download video from [dotGo 2015 - Rob Pike - Simplicity is Complicated](https://www.youtube.com/watch?v=rFejpH_tAHM)
 
     ```
@@ -96,8 +109,6 @@ Please check out the [example_test.go](example_test.go) for example code.
 
  * ### Download video to specific folder and name
 
-	`go get github.com/kkdai/youtube/v2/youtubedr`
-
 	Download video from [dotGo 2015 - Rob Pike - Simplicity is Complicated](https://www.youtube.com/watch?v=rFejpH_tAHM) to current directory and name the file to simplicity-is-complicated.mp4
 
 	```
@@ -105,8 +116,6 @@ Please check out the [example_test.go](example_test.go) for example code.
 	```
 
  * ### Download video with specific quality
-
-	`go get github.com/kkdai/youtube/v2/youtubedr`
 
 	Download video from [dotGo 2015 - Rob Pike - Simplicity is Complicated](https://www.youtube.com/watch?v=rFejpH_tAHM) with specific quality
 
@@ -124,13 +133,22 @@ Please check out the [example_test.go](example_test.go) for example code.
 
  * ### Download video with specific itag
 
-    `go get github.com/kkdai/youtube/v2/youtubedr`
-
     Download video from [dotGo 2015 - Rob Pike - Simplicity is Complicated](https://www.youtube.com/watch?v=rFejpH_tAHM)
 
     ```
     youtubedr download -q 18 https://www.youtube.com/watch?v=rFejpH_tAHM
     ```
+
+ * ### Download a playlist
+
+    Download all videos in a playlist using a playlist URL or playlist ID:
+
+    ```shell
+    youtubedr download "https://www.youtube.com/playlist?list=PLqAfPOrmacr963ATEroh67fbvjmTzTEx5"
+    youtubedr download PLqAfPOrmacr963ATEroh67fbvjmTzTEx5
+    ```
+
+    When `-o` is specified, each video is numbered before the file extension (for example, `-o video.mp4` produces `video-1.mp4`, `video-2.mp4`, ...).
 
 ## How it works
 

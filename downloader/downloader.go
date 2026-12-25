@@ -2,17 +2,16 @@ package downloader
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"io"
-	"io/ioutil"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 
 	"github.com/kkdai/youtube/v2"
-	"github.com/vbauerster/mpb/v5"
-	"github.com/vbauerster/mpb/v5/decor"
+	"github.com/vbauerster/mpb/v8"
+	"github.com/vbauerster/mpb/v8/decor"
 )
 
 // Downloader offers high level functions to download videos into files
@@ -39,7 +38,12 @@ func (dl *Downloader) getOutputFile(v *youtube.Video, format *youtube.Format, ou
 
 // Download : Starting download video by arguments.
 func (dl *Downloader) Download(ctx context.Context, v *youtube.Video, format *youtube.Format, outputFile string) error {
-	dl.logf("Video '%s' - Quality '%s' - Codec '%s'", v.Title, format.QualityLabel, format.MimeType)
+	youtube.Logger.Info(
+		"Downloading video",
+		"id", v.ID,
+		"quality", format.Quality,
+		"mimeType", format.MimeType,
+	)
 	destFile, err := dl.getOutputFile(v, format, outputFile)
 	if err != nil {
 		return err
@@ -52,18 +56,25 @@ func (dl *Downloader) Download(ctx context.Context, v *youtube.Video, format *yo
 	}
 	defer out.Close()
 
-	dl.logf("Download to file=%s", destFile)
 	return dl.videoDLWorker(ctx, out, v, format)
 }
 
 // DownloadComposite : Downloads audio and video streams separately and merges them via ffmpeg.
-func (dl *Downloader) DownloadComposite(ctx context.Context, outputFile string, v *youtube.Video, quality string, mimetype string) error {
-	videoFormat, audioFormat, err1 := getVideoAudioFormats(v, quality, mimetype)
+func (dl *Downloader) DownloadComposite(ctx context.Context, outputFile string, v *youtube.Video, quality string, mimetype, language string) error {
+	videoFormat, audioFormat, err1 := getVideoAudioFormats(v, quality, mimetype, language)
 	if err1 != nil {
 		return err1
 	}
 
-	dl.logf("Video '%s' - Quality '%s' - Video Codec '%s' - Audio Codec '%s'", v.Title, videoFormat.QualityLabel, videoFormat.MimeType, audioFormat.MimeType)
+	log := youtube.Logger.With("id", v.ID)
+
+	log.Info(
+		"Downloading composite video",
+		"videoQuality", videoFormat.QualityLabel,
+		"videoMimeType", videoFormat.MimeType,
+		"audioMimeType", audioFormat.MimeType,
+	)
+
 	destFile, err := dl.getOutputFile(v, videoFormat, outputFile)
 	if err != nil {
 		return err
@@ -71,31 +82,32 @@ func (dl *Downloader) DownloadComposite(ctx context.Context, outputFile string, 
 	outputDir := filepath.Dir(destFile)
 
 	// Create temporary video file
-	videoFile, err := ioutil.TempFile(outputDir, "youtube_*.m4v")
+	videoFile, err := os.CreateTemp(outputDir, "youtube_*.m4v")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(videoFile.Name())
+	defer closeAndRemoveFile(videoFile, log)
 
 	// Create temporary audio file
-	audioFile, err := ioutil.TempFile(outputDir, "youtube_*.m4a")
+	audioFile, err := os.CreateTemp(outputDir, "youtube_*.m4a")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(audioFile.Name())
+	defer closeAndRemoveFile(audioFile, log)
 
-	dl.logf("Downloading video file...")
+	log.Debug("Downloading video file...")
 	err = dl.videoDLWorker(ctx, videoFile, v, videoFormat)
 	if err != nil {
 		return err
 	}
 
-	dl.logf("Downloading audio file...")
+	log.Debug("Downloading audio file...")
 	err = dl.videoDLWorker(ctx, audioFile, v, audioFormat)
 	if err != nil {
 		return err
 	}
 
+	//nolint:gosec
 	ffmpegVersionCmd := exec.Command("ffmpeg", "-y",
 		"-i", videoFile.Name(),
 		"-i", audioFile.Name(),
@@ -106,21 +118,30 @@ func (dl *Downloader) DownloadComposite(ctx context.Context, outputFile string, 
 	)
 	ffmpegVersionCmd.Stderr = os.Stderr
 	ffmpegVersionCmd.Stdout = os.Stdout
-	dl.logf("merging video and audio to %s", destFile)
+	log.Info("merging video and audio", "output", destFile)
 
 	return ffmpegVersionCmd.Run()
 }
 
-func getVideoAudioFormats(v *youtube.Video, quality string, mimetype string) (*youtube.Format, *youtube.Format, error) {
-	var videoFormat, audioFormat *youtube.Format
+func closeAndRemoveFile(file *os.File, log *slog.Logger) {
+	if err := file.Close(); err != nil {
+		log.Error("Failed to close file", "error", err)
+		return
+	}
+	err := os.Remove(file.Name())
+	if err != nil {
+		log.Error("Failed to delete file", "error", err)
+	}
+}
+
+func getVideoAudioFormats(v *youtube.Video, quality string, mimetype, language string) (*youtube.Format, *youtube.Format, error) {
 	var videoFormats, audioFormats youtube.FormatList
 
-	// Default mime-type to mp4
-	if mimetype == "" {
-		mimetype = "mp4"
+	formats := v.Formats
+	if mimetype != "" {
+		formats = formats.Type(mimetype)
 	}
 
-	formats := v.Formats.Type(mimetype)
 	videoFormats = formats.Type("video").AudioChannels(0)
 	audioFormats = formats.Type("audio")
 
@@ -128,36 +149,32 @@ func getVideoAudioFormats(v *youtube.Video, quality string, mimetype string) (*y
 		videoFormats = videoFormats.Quality(quality)
 	}
 
-	if len(videoFormats) > 0 {
-		videoFormats.Sort()
-		videoFormat = &videoFormats[0]
+	if language != "" {
+		audioFormats = audioFormats.Language(language)
 	}
 
-	if len(audioFormats) > 0 {
-		audioFormats.Sort()
-		audioFormat = &audioFormats[0]
+	if len(videoFormats) == 0 {
+		return nil, nil, errors.New("no video format found after filtering")
 	}
 
-	if videoFormat == nil {
-		return nil, nil, fmt.Errorf("no video format found after filtering")
+	if len(audioFormats) == 0 {
+		return nil, nil, errors.New("no audio format found after filtering")
 	}
 
-	if audioFormat == nil {
-		return nil, nil, fmt.Errorf("no audio format found after filtering")
-	}
+	videoFormats.Sort()
+	audioFormats.Sort()
 
-	return videoFormat, audioFormat, nil
+	return &videoFormats[0], &audioFormats[0], nil
 }
 
 func (dl *Downloader) videoDLWorker(ctx context.Context, out *os.File, video *youtube.Video, format *youtube.Format) error {
-	resp, err := dl.GetStreamContext(ctx, video, format)
+	stream, size, err := dl.GetStreamContext(ctx, video, format)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 
 	prog := &progress{
-		contentLength: float64(resp.ContentLength),
+		contentLength: float64(size),
 	}
 
 	// create progress bar
@@ -172,23 +189,24 @@ func (dl *Downloader) videoDLWorker(ctx context.Context, out *os.File, video *yo
 		mpb.AppendDecorators(
 			decor.EwmaETA(decor.ET_STYLE_GO, 90),
 			decor.Name(" ] "),
-			decor.EwmaSpeed(decor.UnitKiB, "% .2f", 60),
+			decor.EwmaSpeed(decor.SizeB1024(0), "% .2f", 60),
 		),
 	)
 
-	reader := bar.ProxyReader(resp.Body)
+	reader, err := bar.ProxyReader(stream)
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+
 	mw := io.MultiWriter(out, prog)
 	_, err = io.Copy(mw, reader)
 	if err != nil {
+		bar.Abort(false)
+		progress.Wait()
 		return err
 	}
 
 	progress.Wait()
 	return nil
-}
-
-func (dl *Downloader) logf(format string, v ...interface{}) {
-	if dl.Debug {
-		log.Printf(format, v...)
-	}
 }

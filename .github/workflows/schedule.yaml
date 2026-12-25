@@ -1,0 +1,38 @@
+name: scheduler
+
+on:
+  schedule:
+    - cron: '0 0 */1 * *'
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        platform: [ubuntu-26.04]
+        go-version: [1.26.x]
+    runs-on: ${{ matrix.platform }}
+    name: integration tests
+    env:
+      GOBIN: /tmp/.bin
+    steps:
+      - name: Check out code into the Go module directory.
+        uses: actions/checkout@v7
+
+      - name: Install Go.
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go-version }}
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install ffmpeg
+
+      - name: Run tests
+        run: make test-integration
+
+      - name: Archive artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: output
+          path: output

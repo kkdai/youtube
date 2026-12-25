@@ -8,48 +8,38 @@ jobs:
   lint:
     strategy:
       matrix:
-        platform: [ubuntu-20.04]
-        go-version: [1.16.x]
+        platform: [ubuntu-26.04]
+        go-version: [1.26.x, 1.x]
     runs-on: ${{ matrix.platform }}
     name: Linters (Static Analysis) for Go
     steps:
       - name: Checkout code into the Go module directory.
-        uses: actions/checkout@v2
+        uses: actions/checkout@v7
 
       - name: Install Go
-        uses: actions/setup-go@v2
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go-version }}
-
-      - uses: actions/cache@v1
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
 
       - name: Linting & vetting.
         run: make lint
   test:
     strategy:
       matrix:
-        platform: [ubuntu-20.04]
-        go-version: [1.16.x]
+        platform: [ubuntu-26.04]
+        go-version: [1.26.x, 1.x]
     runs-on: ${{ matrix.platform }}
     name: integration tests
     env:
       GOBIN: /tmp/.bin
     steps:
+      - name: Check out code into the Go module directory.
+        uses: actions/checkout@v7
+
       - name: Install Go.
-        uses: actions/setup-go@v1
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go-version }}
-
-      - name: Check out code into the Go module directory.
-        uses: actions/checkout@v2
-
-      - uses: actions/cache@v1
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
 
       - name: Install ffmpeg
         run: |
@@ -59,7 +49,14 @@ jobs:
       - name: Run tests
         run: make test-integration
 
-      - name: Upload coverage report
-        uses: codecov/codecov-action@v1
+      - name: Archive artifacts
+        uses: actions/upload-artifact@v7
         with:
-          file: coverage.out
+          name: output
+          path: output
+
+      - name: Upload coverage report
+        uses: codecov/codecov-action@v7
+        with:
+          files: coverage.out
+          token: ${{ secrets.CODECOV_TOKEN }}

@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/olekukonko/tablewriter"
+	"github.com/olekukonko/tablewriter/tw"
 	"github.com/spf13/cobra"
 )
 
@@ -18,6 +18,7 @@ type VideoFormat struct {
 	VideoQuality  string
 	AudioQuality  string
 	AudioChannels int
+	Language      string
 	Size          int64
 	Bitrate       int
 	MimeType      string
@@ -37,10 +38,10 @@ var infoCmd = &cobra.Command{
 	Use:   "info",
 	Short: "Print metadata of the desired video",
 	Args:  cobra.ExactArgs(1),
-	PreRunE: func(cmd *cobra.Command, args []string) error {
+	PreRunE: func(_ *cobra.Command, _ []string) error {
 		return checkOutputFormat()
 	},
-	Run: func(cmd *cobra.Command, args []string) {
+	Run: func(_ *cobra.Command, args []string) {
 		video, err := getDownloader().GetVideo(args[0])
 		exitOnError(err)
 
@@ -58,7 +59,7 @@ var infoCmd = &cobra.Command{
 				bitrate = format.Bitrate
 			}
 
-			size, _ := strconv.ParseInt(format.ContentLength, 10, 64)
+			size := format.ContentLength
 			if size == 0 {
 				// Some formats don't have this information
 				size = int64(float64(bitrate) * video.Duration.Seconds() / 8)
@@ -73,16 +74,17 @@ var infoCmd = &cobra.Command{
 				Size:          size,
 				Bitrate:       bitrate,
 				MimeType:      format.MimeType,
+				Language:      format.LanguageDisplayName(),
 			})
 		}
 
-		exitOnError(writeOutput(os.Stdout, &videoInfo, func(w io.Writer) {
-			writeInfoOutput(w, &videoInfo)
+		exitOnError(writeOutput(os.Stdout, &videoInfo, func(w io.Writer) error {
+			return writeInfoOutput(w, &videoInfo)
 		}))
 	},
 }
 
-func writeInfoOutput(w io.Writer, info *VideoInfo) {
+func writeInfoOutput(w io.Writer, info *VideoInfo) error {
 	fmt.Println("Title:      ", info.Title)
 	fmt.Println("Author:     ", info.Author)
 	fmt.Println("Duration:   ", info.Duration)
@@ -91,21 +93,22 @@ func writeInfoOutput(w io.Writer, info *VideoInfo) {
 	}
 	fmt.Println()
 
-	table := tablewriter.NewWriter(w)
-	table.SetAutoWrapText(false)
-	table.SetHeader([]string{
-		"itag",
-		"fps",
-		"video\nquality",
-		"audio\nquality",
-		"audio\nchannels",
-		"size [MB]",
-		"bitrate",
-		"MimeType",
-	})
+	l, r := tw.AlignLeft, tw.AlignRight
+	table := newTable(w, r, r, l, l, r, r, r, l, l)
+	table.Header(
+		"ITAG",
+		"FPS",
+		"VIDEO\nQUALITY",
+		"AUDIO\nQUALITY",
+		"AUDIO\nCHANNELS",
+		"SIZE [MB]",
+		"BITRATE",
+		"MIMETYPE",
+		"LANGUAGE",
+	)
 
 	for _, format := range info.Formats {
-		table.Append([]string{
+		err := table.Append([]string{
 			strconv.Itoa(format.Itag),
 			strconv.Itoa(format.FPS),
 			format.VideoQuality,
@@ -114,10 +117,14 @@ func writeInfoOutput(w io.Writer, info *VideoInfo) {
 			fmt.Sprintf("%0.1f", float64(format.Size)/1024/1024),
 			strconv.Itoa(format.Bitrate),
 			format.MimeType,
+			format.Language,
 		})
+		if err != nil {
+			return err
+		}
 	}
 
-	table.Render()
+	return table.Render()
 }
 
 var printDescription bool

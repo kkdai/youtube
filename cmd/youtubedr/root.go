@@ -2,18 +2,15 @@ package main
 
 import (
 	"fmt"
-	"io/ioutil"
-	"log"
 	"os"
 
-	homedir "github.com/mitchellh/go-homedir"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
 
 var (
-	cfgFile string
-	verbose bool
+	cfgFile  string
+	logLevel string
 )
 
 // rootCmd represents the base command when called without any subcommands
@@ -22,7 +19,9 @@ var rootCmd = &cobra.Command{
 	Short: "Youtube downloader written in Golang",
 	Long: `This tool is meant to be used to download CC0 licenced content, we do not support nor recommend using it for illegal activities.
 
-Use the HTTP_PROXY environment variable to set a HTTP or SOCSK5 proxy. The proxy type is determined by the URL scheme.
+Use HTTPS_PROXY, HTTP_PROXY, or ALL_PROXY (also lowercase) to set a proxy for requests to YouTube.
+HTTPS_PROXY / HTTP_PROXY take precedence over ALL_PROXY / all_proxy.
+The proxy type is determined by the proxy URL scheme.
 "http", "https", and "socks5" are supported. If the scheme is empty, "http" is assumed.`,
 	// Uncomment the following line if your bare application
 	// has an action associated with it:
@@ -31,18 +30,13 @@ Use the HTTP_PROXY environment variable to set a HTTP or SOCSK5 proxy. The proxy
 
 func init() {
 	cobra.OnInitialize(initConfig)
-	cobra.OnInitialize(func() {
-		if !verbose {
-			log.SetOutput(ioutil.Discard)
-		}
-	})
 
 	// Here you will define your flags and configuration settings.
 	// Cobra supports persistent flags, which, if defined here,
 	// will be global for your application.
 
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.youtubedr.yaml)")
-	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose output")
+	rootCmd.PersistentFlags().StringVar(&logLevel, "log-level", "info", "Set log level (error/warn/info/debug)")
 	rootCmd.PersistentFlags().BoolVar(&insecureSkipVerify, "insecure", false, "Skip TLS server certificate verification")
 }
 
@@ -53,7 +47,7 @@ func initConfig() {
 		viper.SetConfigFile(cfgFile)
 	} else {
 		// Find home directory.
-		home, err := homedir.Dir()
+		home, err := os.UserHomeDir()
 		if err != nil {
 			fmt.Println(err)
 			os.Exit(1)

@@ -3,4 +3,6 @@
 download_test
 /bin
 /dist
+/output
 *.out
+.DS_Store

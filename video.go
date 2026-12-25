@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -16,35 +17,21 @@ type Video struct {
 	Title           string
 	Description     string
 	Author          string
+	ChannelID       string
+	ChannelHandle   string
+	Views           int
 	Duration        time.Duration
+	PublishDate     time.Time
 	Formats         FormatList
 	Thumbnails      Thumbnails
 	DASHManifestURL string // URI of the DASH manifest file
 	HLSManifestURL  string // URI of the HLS manifest file
+	CaptionTracks   []CaptionTrack
 }
 
 func (v *Video) parseVideoInfo(body []byte) error {
-	answer, err := url.ParseQuery(string(body))
-	if err != nil {
-		return err
-	}
-
-	status := answer.Get("status")
-	if status != "ok" {
-		return &ErrResponseStatus{
-			Status: status,
-			Reason: answer.Get("reason"),
-		}
-	}
-
-	// read the streams map
-	playerResponse := answer.Get("player_response")
-	if playerResponse == "" {
-		return errors.New("no player_response found in the server's answer")
-	}
-
 	var prData playerResponseData
-	if err := json.Unmarshal([]byte(playerResponse), &prData); err != nil {
+	if err := json.Unmarshal(body, &prData); err != nil {
 		return fmt.Errorf("unable to parse player response JSON: %w", err)
 	}
 
@@ -63,7 +50,7 @@ var playerResponsePattern = regexp.MustCompile(`var ytInitialPlayerResponse\s*=\
 
 func (v *Video) parseVideoPage(body []byte) error {
 	initialPlayerResponse := playerResponsePattern.FindSubmatch(body)
-	if initialPlayerResponse == nil || len(initialPlayerResponse) < 2 {
+	if len(initialPlayerResponse) < 2 {
 		return errors.New("no ytInitialPlayerResponse found in the server's answer")
 	}
 
@@ -85,8 +72,19 @@ func (v *Video) isVideoFromPageDownloadable(prData playerResponseData) error {
 
 func (v *Video) isVideoDownloadable(prData playerResponseData, isVideoPage bool) error {
 	// Check if video is downloadable
-	if prData.PlayabilityStatus.Status == "OK" {
+	switch prData.PlayabilityStatus.Status {
+	case "OK":
 		return nil
+	case "LOGIN_REQUIRED":
+		// for some reason they use same status message for age-restricted and private videos
+		if strings.HasPrefix(prData.PlayabilityStatus.Reason, "This video is private") {
+			return ErrVideoPrivate
+		}
+		// e.g. "Sign in to confirm you’re not a bot", common for requests from data centers
+		if strings.Contains(strings.ToLower(prData.PlayabilityStatus.Reason), "not a bot") {
+			return ErrBotCheck
+		}
+		return ErrLoginRequired
 	}
 
 	if !isVideoPage && !prData.PlayabilityStatus.PlayableInEmbed {
@@ -104,9 +102,30 @@ func (v *Video) extractDataFromPlayerResponse(prData playerResponseData) error {
 	v.Description = prData.VideoDetails.ShortDescription
 	v.Author = prData.VideoDetails.Author
 	v.Thumbnails = prData.VideoDetails.Thumbnail.Thumbnails
+	v.ChannelID = prData.VideoDetails.ChannelID
+	v.CaptionTracks = prData.Captions.PlayerCaptionsTracklistRenderer.CaptionTracks
+
+	if views, _ := strconv.Atoi(prData.VideoDetails.ViewCount); views > 0 {
+		v.Views = views
+	}
+
+	if seconds, _ := strconv.Atoi(prData.VideoDetails.LengthSeconds); seconds > 0 {
+		v.Duration = time.Duration(seconds) * time.Second
+	}
 
 	if seconds, _ := strconv.Atoi(prData.Microformat.PlayerMicroformatRenderer.LengthSeconds); seconds > 0 {
 		v.Duration = time.Duration(seconds) * time.Second
+	}
+
+	if str := prData.Microformat.PlayerMicroformatRenderer.PublishDate; str != "" {
+		publishDate, err := time.Parse(time.RFC3339, str)
+		if err == nil {
+			v.PublishDate = publishDate.UTC()
+		}
+	}
+
+	if profileURL, err := url.Parse(prData.Microformat.PlayerMicroformatRenderer.OwnerProfileURL); err == nil && len(profileURL.Path) > 1 {
+		v.ChannelHandle = profileURL.Path[1:]
 	}
 
 	// Assign Streams
