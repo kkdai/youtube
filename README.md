@@ -159,11 +159,22 @@ An empty value preserves existing behavior. `"2AMB"` has improved media access i
 
     When `-o` is specified, each video is numbered before the file extension (for example, `-o video.mp4` produces `video-1.mp4`, `video-2.mp4`, ...).
 
+ * ### Download captions
+
+    List available caption languages or download captions as `srt`, `vtt`, or `txt`:
+
+    ```shell
+    youtubedr captions --list https://www.youtube.com/watch?v=T9aRN5JkmL8
+    youtubedr captions -l en -f srt https://www.youtube.com/watch?v=T9aRN5JkmL8
+    youtubedr captions -l en -f vtt -d ./subs https://www.youtube.com/watch?v=T9aRN5JkmL8
+    ```
+
  * ### List video IDs in a playlist and download with xargs
 
     ```shell
     youtubedr list -f video-ids <playlist> | xargs -n1 youtubedr download --
     ```
+
 ## How it works
 
 - Parse the video ID from the URL or argument.
