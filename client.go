@@ -27,6 +27,9 @@ const (
 	// Larger single ranges (and full-file GETs) are rejected with HTTP 403.
 	maxMediaChunkSize = Size2Mb
 
+	maxURLRefreshes = 3
+	maxChunkRetries = 3
+
 	playerParams = "CgIQBg=="
 )
 
@@ -65,11 +68,19 @@ type Client struct {
 		value   string
 		updated time.Time
 	}
+
+	retryBackoff func(attempt int) time.Duration
 }
 
 func (c *Client) assureClient() {
 	if c.client == nil {
 		c.client = &DefaultClient
+	}
+}
+
+func (c *Client) assureConsentID() {
+	if len(c.consentID) == 0 {
+		c.consentID = strconv.Itoa(rand.IntN(899) + 100) //nolint:gosec
 	}
 }
 
@@ -393,12 +404,15 @@ func (c *Client) GetStream(video *Video, format *Format) (io.ReadCloser, int64, 
 
 // GetStreamContext returns the stream and the total size for a specific format with a context.
 func (c *Client) GetStreamContext(ctx context.Context, video *Video, format *Format) (io.ReadCloser, int64, error) {
-	url, err := c.GetStreamURL(video, format)
+	streamURL, err := c.GetStreamURLContext(ctx, video, format)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	c.assureClient()
+	c.assureConsentID()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -413,8 +427,19 @@ func (c *Client) GetStreamContext(ctx context.Context, video *Video, format *For
 		// some videos don't have length information
 		contentLength = c.downloadOnce(req, w, format)
 	} else {
+		// Use a private copy for background goroutines so concurrent calls on
+		// the caller's Client (e.g. GetVideo) cannot race with URL refreshes.
+		streamClient := *c
+		var refreshFn func(context.Context) (string, error)
+		if video != nil && video.ID != "" {
+			videoID := video.ID
+			origFormat := *format
+			refreshFn = func(rctx context.Context) (string, error) {
+				return streamClient.refreshStreamURL(rctx, videoID, &origFormat)
+			}
+		}
 		// we have length information, let's download by chunks!
-		c.downloadChunked(ctx, req, w, contentLength)
+		streamClient.downloadChunked(ctx, streamURL, w, contentLength, refreshFn)
 	}
 
 	return r, contentLength, nil
@@ -469,7 +494,13 @@ func (c *Client) getMaxRoutines(limit int) int {
 	return routines
 }
 
-func (c *Client) downloadChunked(ctx context.Context, req *http.Request, w *io.PipeWriter, contentLength int64) {
+func (c *Client) downloadChunked(
+	ctx context.Context,
+	initialURL string,
+	w *io.PipeWriter,
+	contentLength int64,
+	refreshFn func(context.Context) (string, error),
+) {
 	chunks := getChunks(contentLength, c.getChunkSize())
 	maxRoutines := c.getMaxRoutines(len(chunks))
 
@@ -479,6 +510,7 @@ func (c *Client) downloadChunked(ctx context.Context, req *http.Request, w *io.P
 		cancel()
 	}
 
+	state := &streamURLState{url: initialURL}
 	currentChunk := atomic.Uint32{}
 	for range maxRoutines {
 		go func() {
@@ -490,7 +522,7 @@ func (c *Client) downloadChunked(ctx context.Context, req *http.Request, w *io.P
 				}
 
 				chunk := &chunks[chunkIndex]
-				err := c.downloadChunk(req.Clone(cancelCtx), chunk)
+				err := c.downloadChunkWithRetry(cancelCtx, state, refreshFn, chunk)
 				close(chunk.data)
 
 				if err != nil {
@@ -506,12 +538,16 @@ func (c *Client) downloadChunked(ctx context.Context, req *http.Request, w *io.P
 		for i := range chunks {
 			select {
 			case <-cancelCtx.Done():
-				abort(context.Canceled)
+				abort(cancelCtx.Err())
 				return
-			case data := <-chunks[i].data:
+			case data, ok := <-chunks[i].data:
+				if !ok {
+					return
+				}
 				_, err := io.Copy(w, bytes.NewBuffer(data))
 				if err != nil {
 					abort(err)
+					return
 				}
 			}
 		}
@@ -568,9 +604,7 @@ func (c *Client) httpDo(req *http.Request) (*http.Response, error) {
 	req.Header.Set("Origin", "https://youtube.com")
 	req.Header.Set("Sec-Fetch-Mode", "navigate")
 
-	if len(c.consentID) == 0 {
-		c.consentID = strconv.Itoa(rand.IntN(899) + 100) //nolint:gosec
-	}
+	c.assureConsentID()
 
 	req.AddCookie(&http.Cookie{
 		Name:   "CONSENT",
