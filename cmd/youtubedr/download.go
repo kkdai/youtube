@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/kkdai/youtube/v2"
@@ -27,9 +29,8 @@ youtubedr download https://www.youtube.com/playlist\?list\=PLqAfPOrmacr963ATEroh
 }
 
 var (
-	ffmpegCheck error
-	outputFile  string
-	outputDir   string
+	outputFile string
+	outputDir  string
 )
 
 func init() {
@@ -47,8 +48,16 @@ func downloadArg(arg string) error {
 	}
 
 	if !isPlaylist {
-		log.Printf("download video %s to directory %s\n", id, outputDir)
+		if outputFile == "-" {
+			log.Printf("download video %s to stdout\n", id)
+		} else {
+			log.Printf("download video %s to directory %s\n", id, outputDir)
+		}
 		return download(id, outputFile)
+	}
+
+	if outputFile == "-" {
+		return errors.New("cannot output playlist to stdout (-o -)")
 	}
 
 	playlist, err := getDownloader().GetPlaylist(id)
@@ -108,13 +117,23 @@ func indexedFilename(filename string, index int) string {
 	return fmt.Sprintf("%s-%d%s", base, index, ext)
 }
 
+func shouldDownloadComposite(quality string, format *youtube.Format) bool {
+	if itag, err := strconv.Atoi(quality); err == nil && itag > 0 {
+		return false
+	}
+	if strings.HasPrefix(quality, "hd") {
+		return true
+	}
+	return format != nil && strings.HasPrefix(format.MimeType, "video/") && format.AudioChannels == 0
+}
+
 func download(id, file string) error {
 	video, format, err := getVideoWithFormat(id)
 	if err != nil {
 		return err
 	}
 
-	if strings.HasPrefix(outputQuality, "hd") {
+	if shouldDownloadComposite(outputQuality, format) {
 		if err := checkFFMPEG(); err != nil {
 			return err
 		}
@@ -125,10 +144,10 @@ func download(id, file string) error {
 }
 
 func checkFFMPEG() error {
-	fmt.Println("check ffmpeg is installed....")
+	fmt.Fprintln(os.Stderr, "check ffmpeg is installed....")
 	if err := exec.Command("ffmpeg", "-version").Run(); err != nil {
-		ffmpegCheck = fmt.Errorf("please check ffmpegCheck is installed correctly")
+		return fmt.Errorf("ffmpeg is required to merge video and audio streams; install ffmpeg or use -q <itag> to download a single stream: %w", err)
 	}
 
-	return ffmpegCheck
+	return nil
 }

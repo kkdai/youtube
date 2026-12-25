@@ -1,7 +1,9 @@
 package youtube
 
 import (
+	"encoding/json"
 	"io"
+	"net/http"
 	"testing"
 	"time"
 
@@ -237,6 +239,99 @@ func TestIsVideoDownloadable_LoginRequired(t *testing.T) {
 
 			err := (&Video{}).isVideoDownloadable(prData, false)
 			require.ErrorIs(t, err, tc.err)
+		})
+	}
+}
+
+func TestVideoFromID_Thumbnails(t *testing.T) {
+	makeResponse := func(thumbs Thumbnails) string {
+		var pr playerResponseData
+		pr.PlayabilityStatus.Status = "OK"
+		pr.VideoDetails.Thumbnail.Thumbnails = thumbs
+		pr.StreamingData.AdaptiveFormats = []Format{
+			{ItagNo: 140, MimeType: "audio/mp4", URL: "https://example.com/audio"},
+		}
+		b, err := json.Marshal(pr)
+		require.NoError(t, err)
+		return string(b)
+	}
+
+	baseThumbs := Thumbnails{
+		{URL: "https://i.ytimg.com/vi/abc/default.jpg", Width: 120, Height: 90},
+		{URL: "https://i.ytimg.com/vi/abc/sddefault.jpg", Width: 640, Height: 480},
+	}
+
+	tests := []struct {
+		name           string
+		innertube      Thumbnails
+		html           Thumbnails
+		expectedThumbs Thumbnails
+	}{
+		{
+			name:      "html has larger thumbnail sorted ascending",
+			innertube: baseThumbs,
+			html: Thumbnails{
+				{URL: "https://i.ytimg.com/vi/abc/maxresdefault.jpg", Width: 1920, Height: 1080},
+				{URL: "https://i.ytimg.com/vi/abc/hqdefault.jpg", Width: 168, Height: 94},
+				{URL: "https://i.ytimg.com/vi/abc/hq336.jpg", Width: 336, Height: 188},
+			},
+			expectedThumbs: Thumbnails{
+				{URL: "https://i.ytimg.com/vi/abc/hqdefault.jpg", Width: 168, Height: 94},
+				{URL: "https://i.ytimg.com/vi/abc/hq336.jpg", Width: 336, Height: 188},
+				{URL: "https://i.ytimg.com/vi/abc/maxresdefault.jpg", Width: 1920, Height: 1080},
+			},
+		},
+		{
+			name:           "html has no thumbnails keeps original",
+			innertube:      baseThumbs,
+			html:           nil,
+			expectedThumbs: baseThumbs,
+		},
+		{
+			name:      "html has smaller or equal thumbnails keeps original",
+			innertube: baseThumbs,
+			html: Thumbnails{
+				{URL: "https://i.ytimg.com/vi/abc/small.jpg", Width: 320, Height: 180},
+				{URL: "https://i.ytimg.com/vi/abc/same.jpg", Width: 640, Height: 480},
+			},
+			expectedThumbs: baseThumbs,
+		},
+		{
+			name:      "innertube has no thumbnails uses html sorted ascending",
+			innertube: nil,
+			html: Thumbnails{
+				{URL: "https://i.ytimg.com/vi/abc/sd.jpg", Width: 640, Height: 480},
+				{URL: "https://i.ytimg.com/vi/abc/default.jpg", Width: 120, Height: 90},
+			},
+			expectedThumbs: Thumbnails{
+				{URL: "https://i.ytimg.com/vi/abc/default.jpg", Width: 120, Height: 90},
+				{URL: "https://i.ytimg.com/vi/abc/sd.jpg", Width: 640, Height: 480},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			innertubeBody := makeResponse(tc.innertube)
+			htmlBody := "<html><script>var ytInitialPlayerResponse = " + makeResponse(tc.html) + ";</script></html>"
+
+			client := Client{
+				HTTPClient: playerParamsHTTPClient(t, func(req *http.Request) string {
+					switch req.URL.Path {
+					case "/youtubei/v1/player":
+						return innertubeBody
+					case "/watch":
+						return htmlBody
+					default:
+						t.Fatalf("unexpected request path %q", req.URL.Path)
+						return ""
+					}
+				}),
+			}
+
+			video, err := client.GetVideo("9_MbW9FK1fA")
+			require.NoError(t, err)
+			require.Equal(t, tc.expectedThumbs, video.Thumbnails)
 		})
 	}
 }

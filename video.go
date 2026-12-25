@@ -150,3 +150,33 @@ func (v *Video) SortBitrateDesc(i int, j int) bool {
 func (v *Video) SortBitrateAsc(i int, j int) bool {
 	return v.Formats[i].Bitrate < v.Formats[j].Bitrate
 }
+
+func maxThumbnailPixels(thumbs Thumbnails) uint64 {
+	var maxPx uint64
+	for _, t := range thumbs {
+		if px := uint64(t.Width) * uint64(t.Height); px > maxPx {
+			maxPx = px
+		}
+	}
+	return maxPx
+}
+
+func preferLargerThumbnails(current, candidate Thumbnails) Thumbnails {
+	if len(candidate) == 0 {
+		return current
+	}
+	if len(current) > 0 && maxThumbnailPixels(candidate) <= maxThumbnailPixels(current) {
+		return current
+	}
+	sorted := make(Thumbnails, len(candidate))
+	copy(sorted, candidate)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		pi := uint64(sorted[i].Width) * uint64(sorted[i].Height)
+		pj := uint64(sorted[j].Width) * uint64(sorted[j].Height)
+		if pi != pj {
+			return pi < pj
+		}
+		return sorted[i].Width < sorted[j].Width
+	})
+	return sorted
+}

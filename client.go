@@ -125,6 +125,7 @@ func (c *Client) videoFromID(ctx context.Context, id string) (*Video, error) {
 			return nil, err
 		}
 		v.PublishDate = videoFromHtml.PublishDate
+		v.Thumbnails = preferLargerThumbnails(v.Thumbnails, videoFromHtml.Thumbnails)
 
 		return &v, nil
 	}
