@@ -1,6 +1,8 @@
 package youtube
 
 import (
+	"errors"
+	"net/http"
 	"strconv"
 	"testing"
 
@@ -97,4 +99,36 @@ func TestSrv3URL(t *testing.T) {
 		"https://www.youtube.com/api/timedtext?fmt=srv3&lang=en&v=abc",
 		srv3URL("https://www.youtube.com/api/timedtext?v=abc&lang=en&fmt=json3"),
 	)
+}
+
+func TestGetTranscript_PlayabilityError(t *testing.T) {
+	t.Run("unplayable without embed preserves ErrPlayabiltyStatus", func(t *testing.T) {
+		client := Client{
+			HTTPClient: playerParamsHTTPClient(t, func(req *http.Request) string {
+				require.Equal(t, "/youtubei/v1/player", req.URL.Path)
+				return `{"playabilityStatus":{"status":"UNPLAYABLE","reason":"Video unavailable","playableInEmbed":false}}`
+			}),
+		}
+
+		_, err := client.GetTranscript(&Video{ID: "9_MbW9FK1fA"}, "en")
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrNotPlayableInEmbed)
+
+		var statusErr *ErrPlayabiltyStatus
+		require.True(t, errors.As(err, &statusErr), "expected *ErrPlayabiltyStatus, got %T: %v", err, err)
+		require.Equal(t, "UNPLAYABLE", statusErr.Status)
+		require.Equal(t, "Video unavailable", statusErr.Reason)
+	})
+
+	t.Run("bot check still returns ErrBotCheck", func(t *testing.T) {
+		client := Client{
+			HTTPClient: playerParamsHTTPClient(t, func(req *http.Request) string {
+				require.Equal(t, "/youtubei/v1/player", req.URL.Path)
+				return `{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot","playableInEmbed":false}}`
+			}),
+		}
+
+		_, err := client.GetTranscript(&Video{ID: "9_MbW9FK1fA"}, "en")
+		require.ErrorIs(t, err, ErrBotCheck)
+	})
 }
