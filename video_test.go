@@ -66,12 +66,14 @@ func TestSimpleTest(t *testing.T) {
 
 	start := time.Now()
 	reader, _, err := testClient.GetStream(video, &formats[0])
+	skipIfBlocked(t, err)
 	require.NoError(t, err, "get stream")
 
 	t.Log("Duration Milliseconds: ", time.Since(start).Milliseconds())
 
 	// do something with the reader
 	b, err := io.ReadAll(reader)
+	skipIfBlocked(t, err)
 	require.NoError(t, err, "read body")
 
 	t.Log("Downloaded ", len(b))
@@ -143,6 +145,7 @@ func TestDownload_Regular(t *testing.T) {
 			}
 
 			url, err := testClient.GetStreamURL(video, &formats[0])
+			skipIfBlocked(t, err)
 			require.NoError(err)
 			require.NotEmpty(url)
 		})

@@ -2,11 +2,11 @@ package youtube
 
 import (
 	"context"
-	"errors"
 	"io"
 	"testing"
 	"time"
 
+	"github.com/kkdai/youtube/v2/internal/ciblock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,9 +24,7 @@ var testWebClient = Client{client: &WebClient}
 // which is common for CI runners in data centers.
 func skipIfBlocked(t *testing.T, err error) {
 	t.Helper()
-	if errors.Is(err, ErrBotCheck) || errors.Is(err, ErrRateLimited) {
-		t.Skip("skipping:", err)
-	}
+	ciblock.SkipIfBlocked(t, err)
 }
 
 func TestParseVideo(t *testing.T) {
@@ -36,6 +34,7 @@ func TestParseVideo(t *testing.T) {
 	assert.NotNil(t, video)
 
 	_, err = testClient.GetVideo(errURL)
+	skipIfBlocked(t, err)
 	assert.IsType(t, err, &ErrPlayabiltyStatus{})
 }
 
@@ -164,6 +163,7 @@ func TestGetVideoWithManifestURL(t *testing.T) {
 
 	format := video.Formats[0]
 	r, size, err := testClient.GetStream(video, &format)
+	skipIfBlocked(t, err)
 	if assert.NoError(err) {
 		r.Close()
 	}
@@ -218,10 +218,12 @@ func TestGetStream(t *testing.T) {
 	require.Greater(len(video.Formats), 0)
 
 	reader, size, err := testClient.GetStreamContext(ctx, video, &video.Formats[0])
+	skipIfBlocked(t, err)
 	require.NoError(err)
 	assert.EqualValues(expectedSize, size)
 
 	data, err := io.ReadAll(reader)
+	skipIfBlocked(t, err)
 	require.NoError(err)
 	assert.Len(data, int(size))
 }
@@ -230,6 +232,7 @@ func TestGetPlaylist(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 
 	playlist, err := testClient.GetPlaylist("https://www.youtube.com/playlist?list=PL59FEE129ADFF2B12")
+	ciblock.SkipIfKnownBlock(t, err)
 	require.NoError(err)
 	require.NotNil(playlist)
 
@@ -252,6 +255,7 @@ func TestGetBigPlaylist(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 
 	playlist, err := testClient.GetPlaylist("https://www.youtube.com/playlist?list=PLTC7VQ12-9raqhLCx1S1E_ic35t94dj28")
+	ciblock.SkipIfKnownBlock(t, err)
 	require.NoError(err)
 	require.NotNil(playlist)
 

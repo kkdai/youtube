@@ -100,8 +100,9 @@ func (c *Client) captionTracks(ctx context.Context, id string) ([]CaptionTrack, 
 		return nil, err
 	}
 
-	// e.g. ErrBotCheck, so the caller doesn't assume missing captions
-	if err := (&Video{}).isVideoDownloadable(prData, false); err != nil {
+	// e.g. ErrBotCheck or ErrPlayabiltyStatus, so the caller doesn't assume
+	// missing captions; pass true since captionTracks does not fall back to the watch page.
+	if err := (&Video{}).isVideoDownloadable(prData, true); err != nil {
 		return nil, err
 	}
 
