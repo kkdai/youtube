@@ -2,7 +2,6 @@ package downloader
 
 import (
 	"context"
-	"errors"
 	"os"
 	"testing"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kkdai/youtube/v2"
+	"github.com/kkdai/youtube/v2/internal/ciblock"
 )
 
 var testDownloader = func() (dl Downloader) {
@@ -23,9 +23,7 @@ var testDownloader = func() (dl Downloader) {
 // which is common for CI runners in data centers.
 func skipIfBlocked(t *testing.T, err error) {
 	t.Helper()
-	if errors.Is(err, youtube.ErrBotCheck) || errors.Is(err, youtube.ErrRateLimited) {
-		t.Skip("skipping:", err)
-	}
+	ciblock.SkipIfBlocked(t, err)
 }
 
 func TestMain(m *testing.M) {

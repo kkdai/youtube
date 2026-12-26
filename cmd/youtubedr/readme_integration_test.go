@@ -3,12 +3,11 @@
 package main
 
 import (
-	"errors"
-	"net/http"
 	"strconv"
 	"testing"
 
 	"github.com/kkdai/youtube/v2"
+	"github.com/kkdai/youtube/v2/internal/ciblock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,11 +58,7 @@ func TestREADMEItagsExist(t *testing.T) {
 		if !ok {
 			var err error
 			video, err = client.GetVideo(tc.target)
-			if errors.Is(err, youtube.ErrBotCheck) ||
-				errors.Is(err, youtube.ErrRateLimited) ||
-				errors.Is(err, youtube.ErrUnexpectedStatusCode(http.StatusTooManyRequests)) {
-				t.Skipf("skipping README.md:%d due to YouTube rate limit or bot check: %v", tc.lineNum, err)
-			}
+			ciblock.SkipIfBlocked(t, err)
 			require.NoErrorf(t, err, "README.md:%d: GetVideo(%q) failed for %q", tc.lineNum, tc.target, tc.rawLine)
 			cache[tc.target] = video
 		}

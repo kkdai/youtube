@@ -2,11 +2,11 @@ package youtube
 
 import (
 	"context"
-	"errors"
 	"io"
 	"testing"
 	"time"
 
+	"github.com/kkdai/youtube/v2/internal/ciblock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,9 +24,7 @@ var testWebClient = Client{client: &WebClient}
 // which is common for CI runners in data centers.
 func skipIfBlocked(t *testing.T, err error) {
 	t.Helper()
-	if errors.Is(err, ErrBotCheck) || errors.Is(err, ErrRateLimited) {
-		t.Skip("skipping:", err)
-	}
+	ciblock.SkipIfBlocked(t, err)
 }
 
 func TestParseVideo(t *testing.T) {
