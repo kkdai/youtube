@@ -139,16 +139,30 @@ func TestProber_ShouldSkip(t *testing.T) {
 			wantSkip:      false,
 		},
 		{
-			name:     "known bot check skips even locally without probing",
+			name:     "known bot check skips locally without annotation",
 			isCI:     false,
 			err:      errBot,
 			wantSkip: true,
 		},
 		{
-			name:     "known 429 skips even locally without probing",
+			name:           "known bot check in CI skips with annotation",
+			isCI:           true,
+			err:            errBot,
+			wantSkip:       true,
+			wantAnnotation: true,
+		},
+		{
+			name:     "known 429 skips locally without annotation",
 			isCI:     false,
 			err:      err429,
 			wantSkip: true,
+		},
+		{
+			name:           "known 429 in CI skips with annotation",
+			isCI:           true,
+			err:            err429,
+			wantSkip:       true,
+			wantAnnotation: true,
 		},
 	}
 
@@ -327,5 +341,70 @@ func TestProber_SimulatedHTTPBlock(t *testing.T) {
 		skip, _ := p.shouldSkip(err403)
 		require.False(t, skip)
 		require.Empty(t, out.String())
+	})
+}
+
+func TestProber_KnownBlockAnnotationSanitizedAndSharedAcrossPaths(t *testing.T) {
+	errSorry := errors.New("youtube rate limited the requests: Get \"https://www.google.com/sorry/index?continue=https://www.youtube.com/&q=100%25\nip=1.2.3.4\"")
+	err403 := errors.New("unexpected status code: 403")
+
+	t.Run("known block annotation omits raw URL and probe claim", func(t *testing.T) {
+		var out bytes.Buffer
+		p := newProber()
+		p.stdout = &out
+		p.isCI = func() bool { return true }
+		p.probeVideo = func(context.Context, clientSpec, string) error { return err403 }
+		p.probePlaylist = func(context.Context, string) error { return nil }
+
+		skip, _ := p.shouldSkip(errSorry)
+		require.True(t, skip)
+
+		ann := out.String()
+		require.Equal(t, 1, strings.Count(ann, "::warning title="))
+		require.Equal(t, 1, strings.Count(ann, "\n"))
+		require.NotContains(t, ann, "google.com/sorry")
+		require.NotContains(t, ann, "1.2.3.4")
+		require.NotContains(t, ann, "all probe clients failed")
+
+		// Subsequent probed block in the same process does not emit a second warning.
+		skip, _ = p.shouldSkip(err403)
+		require.True(t, skip)
+		require.Equal(t, 1, strings.Count(out.String(), "::warning title="))
+	})
+
+	t.Run("probed block then known block still emits only one annotation", func(t *testing.T) {
+		var out bytes.Buffer
+		p := newProber()
+		p.stdout = &out
+		p.isCI = func() bool { return true }
+		p.probeVideo = func(context.Context, clientSpec, string) error { return err403 }
+		p.probePlaylist = func(context.Context, string) error { return nil }
+
+		skip, _ := p.shouldSkip(err403)
+		require.True(t, skip)
+		require.Contains(t, out.String(), "all probe clients failed")
+
+		skip, _ = p.shouldSkip(errSorry)
+		require.True(t, skip)
+		require.Equal(t, 1, strings.Count(out.String(), "::warning title="))
+	})
+
+	t.Run("shouldSkipKnown ignores 403 for playlist control tests", func(t *testing.T) {
+		var out bytes.Buffer
+		p := newProber()
+		p.stdout = &out
+		p.isCI = func() bool { return true }
+
+		skip, _ := p.shouldSkipKnown(err403)
+		require.False(t, skip)
+		require.Empty(t, out.String())
+
+		skip, _ = p.shouldSkipKnown(errSorry)
+		require.True(t, skip)
+		require.Equal(t, 1, strings.Count(out.String(), "::warning title="))
+	})
+
+	t.Run("escapeAnnotation escapes percent and newlines", func(t *testing.T) {
+		require.Equal(t, "100%25%0Aline2%0Dline3", escapeAnnotation("100%\nline2\rline3"))
 	})
 }

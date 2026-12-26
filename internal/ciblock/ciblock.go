@@ -83,6 +83,15 @@ func SkipIfBlocked(t testing.TB, err error) {
 	}
 }
 
+// SkipIfKnownBlock skips t only on explicit bot-check or rate-limit (429) errors,
+// without running 403/UNPLAYABLE cross-client probes (used for playlist control tests).
+func SkipIfKnownBlock(t testing.TB, err error) {
+	t.Helper()
+	if skip, reason := defaultProber.shouldSkipKnown(err); skip {
+		t.Skipf("skipping: %s", reason)
+	}
+}
+
 // IsKnownBlockError reports errors that always skip (bot check, rate limit, HTTP 429).
 func IsKnownBlockError(err error) bool {
 	if err == nil {
@@ -120,6 +129,7 @@ type prober struct {
 	mu          sync.Mutex
 	blocked     bool
 	blockReason string
+	annotated   bool
 	probes      int
 }
 
@@ -135,12 +145,55 @@ func newProber() *prober {
 	}
 }
 
+func (p *prober) emitAnnotationOnce(msg string) {
+	if !p.isCI() {
+		return
+	}
+	p.mu.Lock()
+	if p.annotated {
+		p.mu.Unlock()
+		return
+	}
+	p.annotated = true
+	p.mu.Unlock()
+
+	fmt.Fprintf(p.stdout, "::warning title=YouTube integration tests skipped::%s\n", escapeAnnotation(msg))
+}
+
+func escapeAnnotation(s string) string {
+	r := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
+	return r.Replace(s)
+}
+
+func knownBlockSummary(err error) string {
+	if strings.Contains(err.Error(), errBotCheckMsg) {
+		return "YouTube requested sign-in to confirm not a bot"
+	}
+	return "YouTube rate-limited requests (HTTP 429 or sorry redirect)"
+}
+
+func blockLikeSummary(err error) string {
+	if strings.Contains(err.Error(), "unexpected status code: 403") {
+		return "HTTP 403"
+	}
+	return "UNPLAYABLE (Video unavailable)"
+}
+
+func (p *prober) shouldSkipKnown(err error) (bool, string) {
+	if !IsKnownBlockError(err) {
+		return false, ""
+	}
+	summary := knownBlockSummary(err)
+	p.emitAnnotationOnce(summary + "; integration tests were skipped on this CI runner.")
+	return true, summary
+}
+
 func (p *prober) shouldSkip(err error) (bool, string) {
 	if err == nil {
 		return false, ""
 	}
-	if IsKnownBlockError(err) {
-		return true, err.Error()
+	if skip, reason := p.shouldSkipKnown(err); skip {
+		return true, reason
 	}
 	if !p.isCI() || !IsBlockLikeError(err) {
 		return false, ""
@@ -163,20 +216,17 @@ func (p *prober) shouldSkip(err error) (bool, string) {
 		return false, ""
 	}
 
-	reason := fmt.Sprintf("CI runner blocked by YouTube (%v)", err)
+	reason := fmt.Sprintf("CI runner blocked by YouTube (%s)", blockLikeSummary(err))
 
 	p.mu.Lock()
-	alreadyBlocked := p.blocked
-	p.blocked = true
-	if !alreadyBlocked {
+	if !p.blocked {
+		p.blocked = true
 		p.blockReason = reason
 	}
 	reason = p.blockReason
 	p.mu.Unlock()
 
-	if !alreadyBlocked {
-		fmt.Fprintf(p.stdout, "::warning title=YouTube integration tests skipped::%s; all probe clients failed with block-like errors while playlist browse succeeded.\n", reason)
-	}
+	p.emitAnnotationOnce(reason + "; all probe clients failed while playlist browse succeeded.")
 
 	return true, reason
 }

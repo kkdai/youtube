@@ -52,7 +52,9 @@ func TestDownload_FirstStream(t *testing.T) {
 	assert.NotEmpty(video.Formats.WithAudioChannels())
 
 	format := &video.Formats[0]
-	require.NoError(testDownloader.Download(ctx, video, format, ""))
+	err = testDownloader.Download(ctx, video, format, "")
+	skipIfBlocked(t, err)
+	require.NoError(err)
 
 	destFile, err := testDownloader.getOutputFile(video, format, "")
 	require.NoError(err)

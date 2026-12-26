@@ -18,5 +18,7 @@ func TestDownload_HighQuality(t *testing.T) {
 	video, err := testDownloader.Client.GetVideoContext(ctx, "ezfPHVOf-NE")
 	skipIfBlocked(t, err)
 	require.NoError(err)
-	require.NoError(testDownloader.DownloadComposite(ctx, "", video, "hd1080", "mp4", ""))
+	err = testDownloader.DownloadComposite(ctx, "", video, "hd1080", "mp4", "")
+	skipIfBlocked(t, err)
+	require.NoError(err)
 }
