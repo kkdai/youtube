@@ -29,8 +29,6 @@ type Video struct {
 	CaptionTracks   []CaptionTrack
 }
 
-const dateFormat = "2006-01-02"
-
 func (v *Video) parseVideoInfo(body []byte) error {
 	var prData playerResponseData
 	if err := json.Unmarshal(body, &prData); err != nil {
@@ -52,7 +50,7 @@ var playerResponsePattern = regexp.MustCompile(`var ytInitialPlayerResponse\s*=\
 
 func (v *Video) parseVideoPage(body []byte) error {
 	initialPlayerResponse := playerResponsePattern.FindSubmatch(body)
-	if initialPlayerResponse == nil || len(initialPlayerResponse) < 2 {
+	if len(initialPlayerResponse) < 2 {
 		return errors.New("no ytInitialPlayerResponse found in the server's answer")
 	}
 
@@ -81,6 +79,10 @@ func (v *Video) isVideoDownloadable(prData playerResponseData, isVideoPage bool)
 		// for some reason they use same status message for age-restricted and private videos
 		if strings.HasPrefix(prData.PlayabilityStatus.Reason, "This video is private") {
 			return ErrVideoPrivate
+		}
+		// e.g. "Sign in to confirm you’re not a bot", common for requests from data centers
+		if strings.Contains(strings.ToLower(prData.PlayabilityStatus.Reason), "not a bot") {
+			return ErrBotCheck
 		}
 		return ErrLoginRequired
 	}
@@ -116,7 +118,10 @@ func (v *Video) extractDataFromPlayerResponse(prData playerResponseData) error {
 	}
 
 	if str := prData.Microformat.PlayerMicroformatRenderer.PublishDate; str != "" {
-		v.PublishDate, _ = time.Parse(dateFormat, str)
+		publishDate, err := time.Parse(time.RFC3339, str)
+		if err == nil {
+			v.PublishDate = publishDate.UTC()
+		}
 	}
 
 	if profileURL, err := url.Parse(prData.Microformat.PlayerMicroformatRenderer.OwnerProfileURL); err == nil && len(profileURL.Path) > 1 {
@@ -144,4 +149,34 @@ func (v *Video) SortBitrateDesc(i int, j int) bool {
 
 func (v *Video) SortBitrateAsc(i int, j int) bool {
 	return v.Formats[i].Bitrate < v.Formats[j].Bitrate
+}
+
+func maxThumbnailPixels(thumbs Thumbnails) uint64 {
+	var maxPx uint64
+	for _, t := range thumbs {
+		if px := uint64(t.Width) * uint64(t.Height); px > maxPx {
+			maxPx = px
+		}
+	}
+	return maxPx
+}
+
+func preferLargerThumbnails(current, candidate Thumbnails) Thumbnails {
+	if len(candidate) == 0 {
+		return current
+	}
+	if len(current) > 0 && maxThumbnailPixels(candidate) <= maxThumbnailPixels(current) {
+		return current
+	}
+	sorted := make(Thumbnails, len(candidate))
+	copy(sorted, candidate)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		pi := uint64(sorted[i].Width) * uint64(sorted[i].Height)
+		pj := uint64(sorted[j].Width) * uint64(sorted[j].Height)
+		if pi != pj {
+			return pi < pj
+		}
+		return sorted[i].Width < sorted[j].Width
+	})
+	return sorted
 }

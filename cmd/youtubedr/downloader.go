@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"log/slog"
@@ -38,7 +39,7 @@ func getDownloader() *ytdl.Downloader {
 		return downloader
 	}
 
-	proxyFunc := httpproxy.FromEnvironment().ProxyFunc()
+	proxyFunc := proxyConfigFromEnvironment().ProxyFunc()
 	httpTransport := &http.Transport{
 		// Proxy: http.ProxyFromEnvironment() does not work. Why?
 		Proxy: func(r *http.Request) (uri *url.URL, err error) {
@@ -67,6 +68,8 @@ func getDownloader() *ytdl.Downloader {
 		OutputDir: outputDir,
 	}
 	downloader.HTTPClient = &http.Client{Transport: httpTransport}
+	downloader.ChunkSize = youtube.Size2Mb
+	downloader.MaxRoutines = 4
 
 	// load cookies
 	if cookiesPath != "" {
@@ -86,27 +89,70 @@ func getVideoWithFormat(videoID string) (*youtube.Video, *youtube.Format, error)
 		return nil, nil, err
 	}
 
-	itag, _ := strconv.Atoi(outputQuality)
-	formats := video.Formats
+	format, err := selectFormat(video.Formats, outputQuality, mimetype, language)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return video, format, nil
+}
+
+func selectFormat(formats youtube.FormatList, quality, mimetype, language string) (*youtube.Format, error) {
+	itag, _ := strconv.Atoi(quality)
 
 	if language != "" {
-		formats = formats.Language(language)
+		formats = formats.Select(func(f youtube.Format) bool {
+			if strings.HasPrefix(f.MimeType, "video/") && f.AudioChannels == 0 {
+				return true
+			}
+			return f.LanguageDisplayName() == language
+		})
 	}
-	if mimetype != "" {
+	if mimetype != "" && itag == 0 {
 		formats = formats.Type(mimetype)
 	}
-	if outputQuality != "" {
-		formats = formats.Quality(outputQuality)
+	if quality != "" {
+		formats = formats.Quality(quality)
 	}
 	if itag > 0 {
 		formats = formats.Itag(itag)
 	}
-	if formats == nil {
-		return nil, nil, fmt.Errorf("unable to find the specified format")
+	// Prefer a muxed video+audio format when available.
+	if itag == 0 && !strings.HasPrefix(quality, "hd") {
+		if muxed := formats.Type("video").WithAudioChannels(); len(muxed) > 0 {
+			formats = muxed
+		}
+	}
+	if len(formats) == 0 {
+		return nil, fmt.Errorf("unable to find the specified format")
 	}
 
 	formats.Sort()
 
 	// select the first format
-	return video, &formats[0], nil
+	return &formats[0], nil
+}
+
+func proxyConfigFromEnvironment() *httpproxy.Config {
+	cfg := httpproxy.FromEnvironment()
+	if all := firstEnv("ALL_PROXY", "all_proxy"); all != "" {
+		if cfg.HTTPProxy == "" {
+			cfg.HTTPProxy = all
+		}
+		if cfg.HTTPSProxy == "" {
+			cfg.HTTPSProxy = all
+		}
+	}
+
+	return cfg
+}
+
+func firstEnv(keys ...string) string {
+	for _, key := range keys {
+		if value := os.Getenv(key); value != "" {
+			return value
+		}
+	}
+
+	return ""
 }

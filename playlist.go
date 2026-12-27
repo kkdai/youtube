@@ -7,14 +7,15 @@ import (
 	"regexp"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"time"
 
 	sjson "github.com/bitly/go-simplejson"
 )
 
 var (
-	playlistIDRegex    = regexp.MustCompile("^[A-Za-z0-9_-]{13,42}$")
-	playlistInURLRegex = regexp.MustCompile("[&?]list=([A-Za-z0-9_-]{13,42})(&.*)?$")
+	playlistIDRegex    = regexp.MustCompile("^[A-Za-z0-9_-]{13,64}$")
+	playlistInURLRegex = regexp.MustCompile("[&?]list=([A-Za-z0-9_-]{13,64})(&.*)?$")
 )
 
 type Playlist struct {
@@ -33,7 +34,8 @@ type PlaylistEntry struct {
 	Thumbnails Thumbnails
 }
 
-func extractPlaylistID(url string) (string, error) {
+// ExtractPlaylistID extracts the playlist ID from a playlist URL or ID string.
+func ExtractPlaylistID(url string) (string, error) {
 	if playlistIDRegex.Match([]byte(url)) {
 		return url, nil
 	}
@@ -92,16 +94,20 @@ func (p *Playlist) parsePlaylistInfo(ctx context.Context, client *Client, body [
 		return fmt.Errorf("no playlist header / metadata found")
 	}
 
-	metadata = metadata.Get("playlistHeaderRenderer")
+	if header, ok := metadata.CheckGet("pageHeaderRenderer"); ok {
+		p.parsePageHeader(header)
+	} else {
+		metadata = metadata.Get("playlistHeaderRenderer")
 
-	p.Title = sjsonGetText(metadata, "title")
-	p.Description = sjsonGetText(metadata, "description", "descriptionText")
-	p.Author = j.GetPath("sidebar", "playlistSidebarRenderer", "items").GetIndex(1).
-		GetPath("playlistSidebarSecondaryInfoRenderer", "videoOwner", "videoOwnerRenderer", "title", "runs").
-		GetIndex(0).Get("text").MustString()
+		p.Title = sjsonGetText(metadata, "title")
+		p.Description = sjsonGetText(metadata, "description", "descriptionText")
+		p.Author = j.GetPath("sidebar", "playlistSidebarRenderer", "items").GetIndex(1).
+			GetPath("playlistSidebarSecondaryInfoRenderer", "videoOwner", "videoOwnerRenderer", "title", "runs").
+			GetIndex(0).Get("text").MustString()
 
-	if len(p.Author) == 0 {
-		p.Author = sjsonGetText(metadata, "owner", "ownerText")
+		if len(p.Author) == 0 {
+			p.Author = sjsonGetText(metadata, "owner", "ownerText")
+		}
 	}
 
 	contents, ok := j.CheckGet("contents")
@@ -145,7 +151,7 @@ func (p *Playlist) parsePlaylistInfo(ctx context.Context, client *Client, body [
 	for continuation != "" {
 		data := prepareInnertubePlaylistData(continuation, true, *client.client)
 
-		body, err := client.httpPostBodyBytes(ctx, "https://www.youtube.com/youtubei/v1/browse?key="+client.client.key, data)
+		body, err := client.httpPostBodyBytes(ctx, "https://www.youtube.com/youtubei/v1/browse?key="+client.client.Key, data)
 		if err != nil {
 			return err
 		}
@@ -182,6 +188,38 @@ func (p *Playlist) parsePlaylistInfo(ctx context.Context, client *Client, body [
 	}
 
 	return err
+}
+
+// parsePageHeader extracts title, description and author from the
+// header.pageHeaderRenderer layout that YouTube currently returns.
+func (p *Playlist) parsePageHeader(header *sjson.Json) {
+	p.Title = header.Get("pageTitle").MustString()
+
+	content := header.Get("content")
+	vm, ok := content.CheckGet("pageHeaderViewModel")
+	if !ok {
+		vm = content.GetPath("elementRenderer", "newElement", "type", "componentType",
+			"model", "youtubeModel", "viewModel", "pageHeaderViewModel")
+	}
+
+	if p.Title == "" {
+		p.Title = vm.GetPath("title", "dynamicTextViewModel", "text", "content").MustString()
+	}
+
+	p.Description = vm.GetPath("description", "descriptionPreviewViewModel", "description", "content").MustString()
+
+	// The owner is rendered as "by <name>"; requests are sent with hl=en.
+	rows := vm.GetPath("metadata", "contentMetadataViewModel", "metadataRows")
+	for i := range rows.MustArray() {
+		parts := rows.GetIndex(i).Get("metadataParts")
+		for k := range parts.MustArray() {
+			text := parts.GetIndex(k).GetPath("avatarStack", "avatarStackViewModel", "text", "content").MustString()
+			if text != "" {
+				p.Author = strings.TrimPrefix(text, "by ")
+				return
+			}
+		}
+	}
 }
 
 func extractPlaylistEntries(data []byte) ([]*PlaylistEntry, string, error) {
@@ -229,10 +267,10 @@ type videosJSONExtractor struct {
 }
 
 func (vje videosJSONExtractor) PlaylistEntry() *PlaylistEntry {
-	ds, err := strconv.Atoi(vje.Renderer.Duration)
-	if err != nil {
-		panic("invalid video duration: " + vje.Renderer.Duration)
-	}
+	// A live, premiere, or unavailable (private/deleted) playlist entry has no
+	// lengthSeconds. Parse leniently (0 when absent) rather than panicking, so a
+	// single such entry doesn't abort parsing of the whole playlist.
+	ds, _ := strconv.Atoi(vje.Renderer.Duration)
 	return &PlaylistEntry{
 		ID:         vje.Renderer.ID,
 		Title:      vje.Renderer.Title.String(),

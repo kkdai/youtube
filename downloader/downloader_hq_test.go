@@ -14,7 +14,11 @@ func TestDownload_HighQuality(t *testing.T) {
 	require := require.New(t)
 	ctx := context.Background()
 
-	video, err := testDownloader.Client.GetVideoContext(ctx, "BaW_jenozKc")
+	// "How to: Enable captions in Google Meet" by Google Workspace (13s, up to 1080p)
+	video, err := testDownloader.Client.GetVideoContext(ctx, "ezfPHVOf-NE")
+	skipIfBlocked(t, err)
 	require.NoError(err)
-	require.NoError(testDownloader.DownloadComposite(ctx, "", video, "hd1080", "mp4", ""))
+	err = testDownloader.DownloadComposite(ctx, "", video, "hd1080", "mp4", "")
+	skipIfBlocked(t, err)
+	require.NoError(err)
 }

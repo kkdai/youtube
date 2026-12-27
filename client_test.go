@@ -1,13 +1,14 @@
 package youtube
 
 import (
+	"context"
 	"io"
 	"testing"
 	"time"
 
+	"github.com/kkdai/youtube/v2/internal/ciblock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/net/context"
 )
 
 const (
@@ -19,12 +20,21 @@ const (
 var testClient = Client{}
 var testWebClient = Client{client: &WebClient}
 
+// skipIfBlocked skips integration tests when YouTube blocks the requests,
+// which is common for CI runners in data centers.
+func skipIfBlocked(t *testing.T, err error) {
+	t.Helper()
+	ciblock.SkipIfBlocked(t, err)
+}
+
 func TestParseVideo(t *testing.T) {
 	video, err := testClient.GetVideo(dwlURL)
+	skipIfBlocked(t, err)
 	assert.NoError(t, err)
 	assert.NotNil(t, video)
 
 	_, err = testClient.GetVideo(errURL)
+	skipIfBlocked(t, err)
 	assert.IsType(t, err, &ErrPlayabiltyStatus{})
 }
 
@@ -84,13 +94,14 @@ func TestGetVideoWithoutManifestURL(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 
 	video, err := testClient.GetVideo(dwlURL)
+	skipIfBlocked(t, err)
 	require.NoError(err, "get video")
 	require.NotNil(video)
 
 	assert.NotEmpty(video.Thumbnails)
 	assert.Greater(len(video.Thumbnails), 0)
 	assert.NotEmpty(video.Thumbnails[0].URL)
-	assert.Empty(video.HLSManifestURL)
+	assert.NotEmpty(video.HLSManifestURL)
 	assert.Empty(video.DASHManifestURL)
 
 	assert.NotEmpty(video.CaptionTracks)
@@ -111,6 +122,7 @@ func TestWebClientGetVideoWithoutManifestURL(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 
 	video, err := testWebClient.GetVideo(dwlURL)
+	skipIfBlocked(t, err)
 	require.NoError(err, "get video")
 	require.NotNil(video)
 
@@ -140,6 +152,7 @@ func TestGetVideoWithManifestURL(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 
 	video, err := testClient.GetVideo(streamURL)
+	skipIfBlocked(t, err)
 	require.NoError(err)
 	require.NotNil(video)
 
@@ -150,6 +163,7 @@ func TestGetVideoWithManifestURL(t *testing.T) {
 
 	format := video.Formats[0]
 	r, size, err := testClient.GetStream(video, &format)
+	skipIfBlocked(t, err)
 	if assert.NoError(err) {
 		r.Close()
 	}
@@ -159,6 +173,7 @@ func TestGetVideoWithManifestURL(t *testing.T) {
 func TestGetVideo_MultiLanguage(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	video, err := testClient.GetVideo("https://www.youtube.com/watch?v=pU9sHwNKc2c")
+	skipIfBlocked(t, err)
 	require.NoError(err)
 	require.NotNil(video)
 
@@ -172,7 +187,7 @@ func TestGetVideo_MultiLanguage(t *testing.T) {
 	}
 
 	assert.Contains(languageNames, "English original")
-	assert.Contains(languageNames, "Portuguese (Brazil)")
+	assert.Contains(languageNames, "Portuguese (BR)")
 	assert.Contains(lanaguageIDs, "en.4")
 	assert.Contains(lanaguageIDs, "pt-BR.3")
 
@@ -183,7 +198,7 @@ func TestGetVideo_MultiLanguage(t *testing.T) {
 func TestGetStream(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 
-	expectedSize := 988479
+	expectedSize := 1241837
 
 	// Create testclient to enforce re-using of routines
 	testClient := Client{
@@ -196,16 +211,19 @@ func TestGetStream(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	video, err := testClient.GetVideoContext(ctx, "https://www.youtube.com/watch?v=BaW_jenozKc")
+	video, err := testClient.GetVideoContext(ctx, "https://www.youtube.com/watch?v=ezfPHVOf-NE")
+	skipIfBlocked(t, err)
 	require.NoError(err)
 	require.NotNil(video)
 	require.Greater(len(video.Formats), 0)
 
 	reader, size, err := testClient.GetStreamContext(ctx, video, &video.Formats[0])
+	skipIfBlocked(t, err)
 	require.NoError(err)
 	assert.EqualValues(expectedSize, size)
 
 	data, err := io.ReadAll(reader)
+	skipIfBlocked(t, err)
 	require.NoError(err)
 	assert.Len(data, int(size))
 }
@@ -214,19 +232,20 @@ func TestGetPlaylist(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 
 	playlist, err := testClient.GetPlaylist("https://www.youtube.com/playlist?list=PL59FEE129ADFF2B12")
+	ciblock.SkipIfKnownBlock(t, err)
 	require.NoError(err)
 	require.NotNil(playlist)
 
-	assert.Equal(playlist.Title, "Test Playlist")
-	assert.Equal(playlist.Description, "")
-	assert.Equal(playlist.Author, "GoogleVoice")
-	assert.Equal(len(playlist.Videos), 8)
+	assert.Equal("Test Playlist", playlist.Title)
+	assert.Equal("", playlist.Description)
+	assert.Equal("GoogleVoice", playlist.Author)
+	assert.Len(playlist.Videos, 8)
 
 	v := playlist.Videos[7]
-	assert.Equal(v.ID, "dsUXAEzaC3Q")
-	assert.Equal(v.Title, "Michael Jackson - Bad (Shortened Version)")
-	assert.Equal(v.Author, "Michael Jackson")
-	assert.Equal(v.Duration, 4*time.Minute+20*time.Second)
+	assert.Equal("dsUXAEzaC3Q", v.ID)
+	assert.Equal("Michael Jackson - Bad (Shortened Version)", v.Title)
+	assert.Equal("Michael Jackson", v.Author)
+	assert.Equal(4*time.Minute+20*time.Second, v.Duration)
 
 	assert.NotEmpty(v.Thumbnails)
 	assert.NotEmpty(v.Thumbnails[0].URL)
@@ -236,6 +255,7 @@ func TestGetBigPlaylist(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 
 	playlist, err := testClient.GetPlaylist("https://www.youtube.com/playlist?list=PLTC7VQ12-9raqhLCx1S1E_ic35t94dj28")
+	ciblock.SkipIfKnownBlock(t, err)
 	require.NoError(err)
 	require.NotNil(playlist)
 
@@ -257,7 +277,7 @@ func TestClient_httpGetBodyBytes(t *testing.T) {
 		{"unknown://", "unsupported protocol scheme"},
 		{"invalid\nurl", "invalid control character in URL"},
 		{"http://unknown-host/", "dial tcp"},
-		{"http://example.com/does-not-exist", "unexpected status code: 404"},
+		{"https://www.google.com/404", "unexpected status code: 404"},
 		{"http://example.com/", ""},
 	}
 	for _, tt := range tests {

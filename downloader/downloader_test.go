@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kkdai/youtube/v2"
+	"github.com/kkdai/youtube/v2/internal/ciblock"
 )
 
 var testDownloader = func() (dl Downloader) {
@@ -17,6 +18,13 @@ var testDownloader = func() (dl Downloader) {
 
 	return
 }()
+
+// skipIfBlocked skips integration tests when YouTube blocks the requests,
+// which is common for CI runners in data centers.
+func skipIfBlocked(t *testing.T, err error) {
+	t.Helper()
+	ciblock.SkipIfBlocked(t, err)
+}
 
 func TestMain(m *testing.M) {
 	exitCode := m.Run()
@@ -32,17 +40,29 @@ func TestDownload_FirstStream(t *testing.T) {
 	ctx := context.Background()
 
 	// youtube-dl test video
-	video, err := testDownloader.Client.GetVideoContext(ctx, "BaW_jenozKc")
+	video, err := testDownloader.GetVideoContext(ctx, "ezfPHVOf-NE")
+	skipIfBlocked(t, err)
 	require.NoError(err)
 	require.NotNil(video)
 
-	assert.Equal(`youtube-dl test video "'/\ä↭𝕐`, video.Title)
-	assert.Equal(`Philipp Hagemeister`, video.Author)
-	assert.Equal(10*time.Second, video.Duration)
-	assert.GreaterOrEqual(len(video.Formats), 18)
+	assert.Equal(`How to: Enable captions in Google Meet`, video.Title)
+	assert.Equal(`Google Workspace`, video.Author)
+	assert.Equal(13*time.Second, video.Duration)
+	require.NotEmpty(video.Formats)
+	assert.NotEmpty(video.Formats.WithAudioChannels())
 
-	if assert.Greater(len(video.Formats), 0) {
-		assert.NoError(testDownloader.Download(ctx, video, &video.Formats[0], ""))
+	format := &video.Formats[0]
+	err = testDownloader.Download(ctx, video, format, "")
+	skipIfBlocked(t, err)
+	require.NoError(err)
+
+	destFile, err := testDownloader.getOutputFile(video, format, "")
+	require.NoError(err)
+	info, err := os.Stat(destFile)
+	require.NoError(err)
+	assert.Positive(info.Size())
+	if format.ContentLength > 0 {
+		assert.Equal(format.ContentLength, info.Size())
 	}
 }
 
@@ -76,8 +96,6 @@ func TestYoutube_DownloadWithHighQualityFails(t *testing.T) {
 }
 
 func Test_getVideoAudioFormats(t *testing.T) {
-	require := require.New(t)
-
 	v := &youtube.Video{Formats: []youtube.Format{
 		{ItagNo: 22, MimeType: "video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"", Quality: "hd720", Bitrate: 644187, FPS: 30, Width: 1280, Height: 720, LastModified: "1608827694876411", ContentLength: 0, QualityLabel: "720p", ProjectionType: "RECTANGULAR", AverageBitrate: 0, AudioQuality: "AUDIO_QUALITY_MEDIUM", ApproxDurationMs: "3553976", AudioSampleRate: "44100", AudioChannels: 2},
 		{ItagNo: 136, MimeType: "video/mp4; codecs=\"avc1.4d401f\"", Quality: "hd720", Bitrate: 1640619, FPS: 30, Width: 1280, Height: 720, LastModified: "1608827567796013", ContentLength: 228884308, QualityLabel: "720p", ProjectionType: "RECTANGULAR", AverageBitrate: 515229, AudioQuality: "", ApproxDurationMs: "3553899", AudioSampleRate: "", AudioChannels: 0},
@@ -100,21 +118,105 @@ func Test_getVideoAudioFormats(t *testing.T) {
 		{ItagNo: 250, MimeType: "audio/webm; codecs=\"opus\"", Quality: "tiny", Bitrate: 92040, FPS: 0, Width: 0, Height: 0, LastModified: "1540474783287362", ContentLength: 32290649, QualityLabel: "", ProjectionType: "RECTANGULAR", AverageBitrate: 72686, AudioQuality: "AUDIO_QUALITY_LOW", ApproxDurationMs: "3553941", AudioSampleRate: "48000", AudioChannels: 2},
 		{ItagNo: 249, MimeType: "audio/webm; codecs=\"opus\"", Quality: "tiny", Bitrate: 72862, FPS: 0, Width: 0, Height: 0, LastModified: "1540474783513282", ContentLength: 24839529, QualityLabel: "", ProjectionType: "RECTANGULAR", AverageBitrate: 55914, AudioQuality: "AUDIO_QUALITY_LOW", ApproxDurationMs: "3553941", AudioSampleRate: "48000", AudioChannels: 2},
 	}}
-	{
-		videoFormat, audioFormat, err := getVideoAudioFormats(v, "hd720", "mp4", "")
-		require.NoError(err)
-		require.NotNil(videoFormat)
-		require.Equal(398, videoFormat.ItagNo)
-		require.NotNil(audioFormat)
-		require.Equal(140, audioFormat.ItagNo)
+
+	webmPreferred := &youtube.Video{Formats: []youtube.Format{
+		{ItagNo: 134, MimeType: `video/mp4; codecs="avc1.4d401e"`, Quality: "medium", Width: 640, FPS: 30},
+		{ItagNo: 243, MimeType: `video/webm; codecs="vp9"`, Quality: "medium", Width: 640, FPS: 30},
+		{ItagNo: 140, MimeType: `audio/mp4; codecs="mp4a.40.2"`, Quality: "tiny", AudioChannels: 2},
+		{ItagNo: 251, MimeType: `audio/webm; codecs="opus"`, Quality: "tiny", AudioChannels: 2},
+	}}
+
+	onlyWebmAudio := &youtube.Video{Formats: []youtube.Format{
+		{ItagNo: 136, MimeType: `video/mp4; codecs="avc1.4d401f"`, Quality: "hd720", Width: 1280, FPS: 30},
+		{ItagNo: 251, MimeType: `audio/webm; codecs="opus"`, Quality: "tiny", AudioChannels: 2},
+	}}
+
+	audioTrack := func(name string, isDefault bool) *struct {
+		DisplayName    string `json:"displayName"`
+		ID             string `json:"id"`
+		AudioIsDefault bool   `json:"audioIsDefault"`
+	} {
+		return &struct {
+			DisplayName    string `json:"displayName"`
+			ID             string `json:"id"`
+			AudioIsDefault bool   `json:"audioIsDefault"`
+		}{DisplayName: name, AudioIsDefault: isDefault}
 	}
 
-	{
-		videoFormat, audioFormat, err := getVideoAudioFormats(v, "large", "webm", "")
-		require.NoError(err)
-		require.NotNil(videoFormat)
-		require.Equal(244, videoFormat.ItagNo)
-		require.NotNil(audioFormat)
-		require.Equal(251, audioFormat.ItagNo)
+	multiLang := &youtube.Video{Formats: []youtube.Format{
+		{ItagNo: 136, MimeType: `video/mp4; codecs="avc1.4d401f"`, Quality: "hd720", Width: 1280, FPS: 30},
+		{ItagNo: 140, MimeType: `audio/mp4; codecs="mp4a.40.2"`, Quality: "tiny", AudioChannels: 2, AudioTrack: audioTrack("English", true)},
+		{ItagNo: 141, MimeType: `audio/mp4; codecs="mp4a.40.2"`, Quality: "tiny", AudioChannels: 2, AudioTrack: audioTrack("Spanish", false)},
+		{ItagNo: 251, MimeType: `audio/webm; codecs="opus"`, Quality: "tiny", AudioChannels: 2, AudioTrack: audioTrack("Spanish", false)},
+	}}
+
+	tests := []struct {
+		name      string
+		video     *youtube.Video
+		quality   string
+		mimetype  string
+		language  string
+		wantVideo int
+		wantAudio int
+		wantErr   string
+	}{
+		{name: "hd720 mp4", video: v, quality: "hd720", mimetype: "mp4", wantVideo: 398, wantAudio: 140},
+		{name: "large webm", video: v, quality: "large", mimetype: "webm", wantVideo: 244, wantAudio: 251},
+		{name: "codec avc1 pairs with mp4 audio", video: v, quality: "hd720", mimetype: "avc1", wantVideo: 136, wantAudio: 140},
+		{name: "codec vp9 pairs with webm audio", video: v, quality: "large", mimetype: "vp9", wantVideo: 244, wantAudio: 251},
+		{name: "no mimetype matches webm video with webm audio", video: webmPreferred, quality: "medium", wantVideo: 243, wantAudio: 251},
+		{name: "fallback to any audio when container missing", video: onlyWebmAudio, quality: "hd720", mimetype: "avc1", wantVideo: 136, wantAudio: 251},
+		{name: "language filter with codec and container match", video: multiLang, quality: "hd720", mimetype: "avc1", language: "Spanish", wantVideo: 136, wantAudio: 141},
+		{name: "language filter not found", video: multiLang, quality: "hd720", mimetype: "avc1", language: "French", wantErr: "no audio format found after filtering"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			videoFormat, audioFormat, err := getVideoAudioFormats(tc.video, tc.quality, tc.mimetype, tc.language)
+			if tc.wantErr != "" {
+				require.EqualError(err, tc.wantErr)
+				return
+			}
+			require.NoError(err)
+			require.NotNil(videoFormat)
+			require.Equal(tc.wantVideo, videoFormat.ItagNo)
+			require.NotNil(audioFormat)
+			require.Equal(tc.wantAudio, audioFormat.ItagNo)
+		})
+	}
+}
+
+func TestFFMPEGOutputArgs(t *testing.T) {
+	tests := []struct {
+		name      string
+		mimeType  string
+		destFile  string
+		wantArgs  []string
+	}{
+		{
+			name:     "regular file",
+			mimeType: `video/mp4; codecs="avc1.4d401f"`,
+			destFile: "/tmp/out.mp4",
+			wantArgs: []string{"/tmp/out.mp4"},
+		},
+		{
+			name:     "mp4 to stdout",
+			mimeType: `video/mp4; codecs="avc1.4d401f"`,
+			destFile: "-",
+			wantArgs: []string{"-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"},
+		},
+		{
+			name:     "webm to stdout",
+			mimeType: `video/webm; codecs="vp9"`,
+			destFile: "-",
+			wantArgs: []string{"-f", "webm", "pipe:1"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.wantArgs, ffmpegOutputArgs(tc.mimeType, tc.destFile))
+		})
 	}
 }
