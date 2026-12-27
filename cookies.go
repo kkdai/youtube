@@ -2,66 +2,25 @@ package youtube
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
-	"log"
-	"log/slog"
+	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/publicsuffix"
 )
 
-type Cookies map[string]*http.Cookie
+const httpOnlyPrefix = "#HttpOnly_"
 
-const cookieDomain = ".youtube.com"
-
-// SetCookies handles the receipt of the cookies in a reply for the
-// given URL.  It may or may not choose to save the cookies, depending
-// on the jar's policy and implementation.
-func (c Cookies) SetCookies(u *url.URL, cookies []*http.Cookie) {
-	if !c.matchesDomain(u) {
-		return
-	}
-
-	for _, cookie := range cookies {
-		c.setCookie(cookie)
-	}
-}
-
-func (c Cookies) setCookie(cookie *http.Cookie) {
-	if cookie.Domain != cookieDomain || cookie.Path != "/" {
-		return
-	}
-
-	if cookie.Expires.IsZero() {
-		slog.Info("delete cookie", "name", cookie.Name)
-		delete(c, cookie.Name)
-	} else {
-		slog.Info("set cookie", "name", cookie.Name)
-		c[cookie.Name] = cookie
-	}
-}
-
-func (c Cookies) matchesDomain(u *url.URL) bool {
-	return strings.HasSuffix(u.Host, cookieDomain)
-}
-
-// Cookies returns the cookies to send in a request for the given URL.
-// It is up to the implementation to honor the standard cookie use
-// restrictions such as in RFC 6265.
-func (c Cookies) Cookies(u *url.URL) (result []*http.Cookie) {
-	if !c.matchesDomain(u) {
-		return nil
-	}
-
-	log.Println("asking for", u)
-	for _, cookie := range c {
-		result = append(result, cookie)
-	}
-
-	return
+type parsedCookie struct {
+	host   string
+	cookie *http.Cookie
 }
 
 func readCookies(path string) (http.CookieJar, error) {
@@ -71,29 +30,114 @@ func readCookies(path string) (http.CookieJar, error) {
 	}
 	defer file.Close()
 
-	jar := Cookies{}
-	scanner := bufio.NewScanner(file)
+	return parseCookieJar(file, time.Now())
+}
 
-	// optionally, resize scanner's capacity for lines over 64K, see next example
+func parseCookieJar(r io.Reader, now time.Time) (http.CookieJar, error) {
+	cookies, err := parseCookies(r, now)
+	if err != nil {
+		return nil, err
+	}
+
+	jar, err := cookiejar.New(&cookiejar.Options{
+		PublicSuffixList: publicsuffix.List,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	for _, c := range cookies {
+		u := &url.URL{
+			Scheme: "https",
+			Host:   c.host,
+			Path:   "/",
+		}
+		jar.SetCookies(u, []*http.Cookie{c.cookie})
+	}
+
+	return jar, nil
+}
+
+func parseCookies(r io.Reader, now time.Time) ([]parsedCookie, error) {
+	scanner := bufio.NewScanner(r)
+	var cookies []parsedCookie
+	lineNum := 0
+
 	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, ".") {
+		lineNum++
+		line := strings.TrimSuffix(scanner.Text(), "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+
+		var httpOnly bool
+		if rest, ok := strings.CutPrefix(line, httpOnlyPrefix); ok {
+			httpOnly = true
+			line = rest
+		} else if strings.HasPrefix(strings.TrimSpace(line), "#") {
 			continue
 		}
 
 		fields := strings.Split(line, "\t")
-		ts, _ := strconv.ParseInt(fields[4], 10, 64)
-
-		if length := len(fields); length < 7 {
-			return nil, fmt.Errorf("not enough fields in cookie file expected >= 7, is = %d", length)
+		if len(fields) != 7 {
+			return nil, fmt.Errorf("cookie file line %d: expected 7 fields, got %d", lineNum, len(fields))
 		}
 
-		jar.setCookie(&http.Cookie{
-			Domain:  fields[0],
-			Path:    fields[2],
-			Expires: time.Unix(int64(ts), 0),
-			Name:    fields[5],
-			Value:   fields[6],
+		host, ok := normalizeYouTubeHost(fields[0])
+		if !ok {
+			continue
+		}
+
+		includeSubdomains, err := parseCookieBool(fields[1])
+		if err != nil {
+			return nil, fmt.Errorf("cookie file line %d: invalid include-subdomains flag", lineNum)
+		}
+
+		cookiePath := fields[2]
+		if cookiePath == "" {
+			cookiePath = "/"
+		}
+
+		secure, err := parseCookieBool(fields[3])
+		if err != nil {
+			return nil, fmt.Errorf("cookie file line %d: invalid secure flag", lineNum)
+		}
+
+		expiry, err := strconv.ParseInt(fields[4], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("cookie file line %d: invalid expiration timestamp", lineNum)
+		}
+
+		name := fields[5]
+		value := fields[6]
+		if name == "" {
+			return nil, fmt.Errorf("cookie file line %d: empty cookie name", lineNum)
+		}
+
+		var expires time.Time
+		if expiry != 0 {
+			exp := time.Unix(expiry, 0)
+			if !exp.After(now) {
+				continue
+			}
+			expires = exp
+		}
+
+		cookie := &http.Cookie{
+			Name:     name,
+			Value:    value,
+			Path:     cookiePath,
+			Expires:  expires,
+			Secure:   secure,
+			HttpOnly: httpOnly,
+		}
+		if includeSubdomains {
+			cookie.Domain = host
+		}
+
+		cookies = append(cookies, parsedCookie{
+			host:   host,
+			cookie: cookie,
 		})
 	}
 
@@ -101,5 +145,31 @@ func readCookies(path string) (http.CookieJar, error) {
 		return nil, err
 	}
 
-	return jar, nil
+	if len(cookies) == 0 {
+		return nil, errors.New("no valid youtube.com cookies found")
+	}
+
+	return cookies, nil
+}
+
+func normalizeYouTubeHost(rawDomain string) (string, bool) {
+	host := strings.ToLower(strings.TrimPrefix(rawDomain, "."))
+	if host == "" || strings.HasPrefix(host, ".") || strings.Contains(host, "..") || strings.ContainsAny(host, " \t/\\") {
+		return "", false
+	}
+	if host == "youtube.com" || strings.HasSuffix(host, ".youtube.com") {
+		return host, true
+	}
+	return "", false
+}
+
+func parseCookieBool(s string) (bool, error) {
+	switch strings.ToUpper(s) {
+	case "TRUE":
+		return true, nil
+	case "FALSE":
+		return false, nil
+	default:
+		return false, errors.New("invalid boolean")
+	}
 }

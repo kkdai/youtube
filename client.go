@@ -593,16 +593,23 @@ func (c *Client) GetStreamURLContext(ctx context.Context, video *Video, format *
 	return uri, err
 }
 
+// SetCookiesFromFile loads cookies from a Netscape-format cookie file into a
+// cookie jar and replaces HTTPClient with a copy using that jar. Only cookies
+// for youtube.com (and its subdomains) are loaded. Note that the default
+// VisionOSClient does not use account sign-in, so cookies alone will not unlock
+// videos that require authentication.
 func (c *Client) SetCookiesFromFile(path string) error {
-	if c.HTTPClient == nil {
-		c.HTTPClient = http.DefaultClient
-	}
-
 	jar, err := readCookies(path)
 	if err != nil {
 		return err
 	}
-	c.HTTPClient.Jar = jar
+
+	var httpClient http.Client
+	if c.HTTPClient != nil {
+		httpClient = *c.HTTPClient
+	}
+	httpClient.Jar = jar
+	c.HTTPClient = &httpClient
 
 	return nil
 }

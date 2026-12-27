@@ -1,7 +1,10 @@
 package main
 
 import (
+	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/kkdai/youtube/v2"
@@ -196,4 +199,49 @@ func TestSelectFormat_NumericItag(t *testing.T) {
 			require.Equal(t, tc.wantLang, got.LanguageDisplayName())
 		})
 	}
+}
+
+func TestGetDownloader_Cookies(t *testing.T) {
+	origDownloader := downloader
+	origCookiesPath := cookiesPath
+	origLogLevel := logLevel
+	t.Cleanup(func() {
+		downloader = origDownloader
+		cookiesPath = origCookiesPath
+		logLevel = origLogLevel
+	})
+
+	t.Run("missing cookie file returns error without caching downloader", func(t *testing.T) {
+		downloader = nil
+		logLevel = "error"
+		cookiesPath = filepath.Join(t.TempDir(), "missing.txt")
+
+		dl, err := getDownloader()
+		require.Error(t, err)
+		require.Nil(t, dl)
+		require.Nil(t, downloader)
+	})
+
+	t.Run("valid cookie file configures jar without mutating DefaultClient", func(t *testing.T) {
+		downloader = nil
+		logLevel = "error"
+		origDefaultJar := http.DefaultClient.Jar
+
+		cookieFile := filepath.Join(t.TempDir(), "cookies.txt")
+		require.NoError(t, os.WriteFile(cookieFile, []byte(".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tfake-cli-sid\n"), 0o600))
+		cookiesPath = cookieFile
+
+		dl, err := getDownloader()
+		require.NoError(t, err)
+		require.NotNil(t, dl)
+		require.NotNil(t, dl.HTTPClient.Jar)
+		require.Equal(t, origDefaultJar, http.DefaultClient.Jar)
+
+		u, err := url.Parse("https://www.youtube.com/watch?v=test")
+		require.NoError(t, err)
+		cookies := dl.HTTPClient.Jar.Cookies(u)
+		require.Len(t, cookies, 1)
+		require.Equal(t, "SID", cookies[0].Name)
+		require.Equal(t, "fake-cli-sid", cookies[0].Value)
+	})
 }

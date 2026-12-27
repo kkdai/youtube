@@ -24,7 +24,9 @@ var (
 			return checkOutputFormat(outputFormatVideoIDs)
 		},
 		Run: func(_ *cobra.Command, args []string) {
-			playlist, err := getDownloader().GetPlaylist(args[0])
+			dl, err := getDownloader()
+			exitOnError(err)
+			playlist, err := dl.GetPlaylist(args[0])
 			exitOnError(err)
 
 			playlistInfo := PlaylistInfo{
