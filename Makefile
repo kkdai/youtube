@@ -48,6 +48,7 @@ test-integration:
 	mkdir -p output
 	rm -f output/*
 	LOGLEVEL=${LOGLEVEL} ARTIFACTS=output go test -v -race -covermode=atomic -coverprofile=coverage.out -tags=integration ./...
+	LOGLEVEL=${LOGLEVEL} ARTIFACTS=output go test -v -p 1 -tags=integration -run '^(TestTVClientDownloadCipheredStream|TestKnownAnswerVectors)$$' . ./internal/ejs
 
 .PHONY: coverage.out
 coverage.out:

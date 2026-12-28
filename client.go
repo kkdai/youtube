@@ -102,20 +102,21 @@ func (c *Client) GetVideoContext(ctx context.Context, url string) (*Video, error
 func (c *Client) videoFromID(ctx context.Context, id string) (*Video, error) {
 	c.assureClient()
 
-	body, err := c.videoDataByInnertube(ctx, id)
+	body, playerPath, err := c.videoDataByInnertubeWithPlayer(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 
 	v := Video{
-		ID: id,
+		ID:         id,
+		playerPath: playerPath,
 	}
 
 	// return early if all good
 	if err = v.parseVideoInfo(body); err == nil {
 		//We still need to get additional informations about the video from the HTML page
 		videoFromHtml := Video{ID: id}
-		html, err := c.httpGetBodyBytes(ctx, "https://www.youtube.com/watch?v="+id+"&bpctr=9999999999&has_verified=1")
+		html, err := c.fetchWatchPage(ctx, id)
 		if err != nil {
 			return nil, err
 		}
@@ -126,6 +127,7 @@ func (c *Client) videoFromID(ctx context.Context, id string) (*Video, error) {
 		}
 		v.PublishDate = videoFromHtml.PublishDate
 		v.Thumbnails = preferLargerThumbnails(v.Thumbnails, videoFromHtml.Thumbnails)
+		fillEmptyVideoMetadata(&v, &videoFromHtml)
 
 		return &v, nil
 	}
@@ -133,11 +135,12 @@ func (c *Client) videoFromID(ctx context.Context, id string) (*Video, error) {
 	// If the uploader has disabled embedding the video on other sites, parse video page
 	if errors.Is(err, ErrNotPlayableInEmbed) {
 		// additional parameters are required to access clips with sensitiv content
-		html, err := c.httpGetBodyBytes(ctx, "https://www.youtube.com/watch?v="+id+"&bpctr=9999999999&has_verified=1")
+		html, err := c.fetchWatchPage(ctx, id)
 		if err != nil {
 			return nil, err
 		}
 
+		v.playerPath = string(basejsPattern.Find(html))
 		return &v, v.parseVideoPage(html)
 	}
 
@@ -146,6 +149,7 @@ func (c *Client) videoFromID(ctx context.Context, id string) (*Video, error) {
 		// Use a copy, so that later requests of this client still use its own client type
 		embedded := *c
 		embedded.client = &EmbeddedClient
+		v.playerPath = ""
 
 		bodyEmbed, errEmbed := embedded.videoDataByInnertube(ctx, id)
 		if errEmbed == nil {
@@ -169,6 +173,44 @@ func (c *Client) videoFromID(ctx context.Context, id string) (*Video, error) {
 	return &v, err
 }
 
+func (c *Client) fetchWatchPage(ctx context.Context, id string) ([]byte, error) {
+	watchClient := c
+	if c.client != nil && c.client.Name == TVClient.Name {
+		// YouTube redirects /watch with the TV Safari user agent to /supported_browsers.
+		cp := *c
+		cp.client = &VisionOSClient
+		watchClient = &cp
+	}
+	return watchClient.httpGetBodyBytes(ctx, "https://www.youtube.com/watch?v="+id+"&bpctr=9999999999&has_verified=1")
+}
+
+func fillEmptyVideoMetadata(v, src *Video) {
+	if v.Title == "" {
+		v.Title = src.Title
+	}
+	if v.Description == "" {
+		v.Description = src.Description
+	}
+	if v.Author == "" {
+		v.Author = src.Author
+	}
+	if v.ChannelID == "" {
+		v.ChannelID = src.ChannelID
+	}
+	if v.ChannelHandle == "" {
+		v.ChannelHandle = src.ChannelHandle
+	}
+	if v.Views == 0 {
+		v.Views = src.Views
+	}
+	if v.Duration == 0 {
+		v.Duration = src.Duration
+	}
+	if len(v.CaptionTracks) == 0 {
+		v.CaptionTracks = src.CaptionTracks
+	}
+}
+
 type innertubeRequest struct {
 	VideoID         string            `json:"videoId,omitempty"`
 	BrowseID        string            `json:"browseId,omitempty"`
@@ -185,8 +227,8 @@ type playbackContext struct {
 }
 
 type contentPlaybackContext struct {
-	// SignatureTimestamp string `json:"signatureTimestamp"`
-	HTML5Preference string `json:"html5Preference"`
+	HTML5Preference    string `json:"html5Preference"`
+	SignatureTimestamp int    `json:"signatureTimestamp,omitempty"`
 }
 
 type inntertubeContext struct {
@@ -204,6 +246,9 @@ type innertubeClient struct {
 	UTCOffset         int    `json:"utcOffsetMinutes"`
 	DeviceModel       string `json:"deviceModel,omitempty"`
 	VisitorData       string `json:"visitorData,omitempty"`
+	DeviceMake        string `json:"deviceMake,omitempty"`
+	OSName            string `json:"osName,omitempty"`
+	OSVersion         string `json:"osVersion,omitempty"`
 }
 
 // client info for the innertube API
@@ -214,6 +259,9 @@ type ClientInfo struct {
 	UserAgent      string
 	AndroidVersion int
 	DeviceModel    string
+	DeviceMake     string
+	OSName         string
+	OSVersion      string
 }
 
 var (
@@ -264,9 +312,46 @@ var (
 		DeviceModel: "RealityDevice17,1",
 		UserAgent:   "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
 	}
+
+	// TVClient serves encrypted stream URLs. The first download in a process
+	// preprocesses the player script, taking several seconds of CPU and
+	// temporarily up to about 2 GB of memory; subsequent downloads reuse it.
+	TVClient = ClientInfo{
+		Name:        "TVHTML5",
+		Version:     "5.20260707",
+		DeviceMake:  "Samsung",
+		DeviceModel: "UKS9800",
+		OSName:      "Tizen",
+		OSVersion:   "2.4.0",
+		UserAgent:   "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
+	}
 )
 
 func (c *Client) videoDataByInnertube(ctx context.Context, id string) ([]byte, error) {
+	body, _, err := c.videoDataByInnertubeWithPlayer(ctx, id)
+	return body, err
+}
+
+func (c *Client) videoDataByInnertubeWithPlayer(ctx context.Context, id string) ([]byte, string, error) {
+	var (
+		sts        int
+		playerPath string
+	)
+	if c.client.Name == TVClient.Name {
+		var (
+			cfg playerConfig
+			err error
+		)
+		playerPath, cfg, err = c.getPlayerConfigWithPath(ctx, id)
+		if err != nil {
+			return nil, "", err
+		}
+		sts, err = extractSignatureTimestamp(cfg)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+
 	data := innertubeRequest{
 		VideoID:        id,
 		Context:        prepareInnertubeContext(*c.client),
@@ -275,13 +360,14 @@ func (c *Client) videoDataByInnertube(ctx context.Context, id string) ([]byte, e
 		Params:         c.PlayerParams,
 		PlaybackContext: &playbackContext{
 			ContentPlaybackContext: contentPlaybackContext{
-				// SignatureTimestamp: sts,
-				HTML5Preference: "HTML5_PREF_WANTS",
+				HTML5Preference:    "HTML5_PREF_WANTS",
+				SignatureTimestamp: sts,
 			},
 		},
 	}
 
-	return c.httpPostBodyBytes(ctx, "https://www.youtube.com/youtubei/v1/player?key="+c.client.Key, data)
+	body, err := c.httpPostBodyBytes(ctx, "https://www.youtube.com/youtubei/v1/player?key="+c.client.Key, data)
+	return body, playerPath, err
 }
 
 func randString(alphabet string, sz int) string {
@@ -324,6 +410,9 @@ func prepareInnertubeContext(clientInfo ClientInfo) inntertubeContext {
 			AndroidSDKVersion: clientInfo.AndroidVersion,
 			UserAgent:         clientInfo.UserAgent,
 			VisitorData:       randomVisitorData("US"),
+			DeviceMake:        clientInfo.DeviceMake,
+			OSName:            clientInfo.OSName,
+			OSVersion:         clientInfo.OSVersion,
 		},
 	}
 }
@@ -367,9 +456,9 @@ func (c *Client) GetPlaylistContext(ctx context.Context, url string) (*Playlist,
 	}
 
 	playlistClient := c
-	if c.client.Name == VisionOSClient.Name {
-		// VisionOS includes unavailable ([Private]/[Deleted]) entries in playlist
-		// browse responses; use a copy with AndroidClient so callers get playable items.
+	if c.client.Name == VisionOSClient.Name || c.client.Name == TVClient.Name {
+		// VisionOS includes unavailable ([Private]/[Deleted]) entries and TVHTML5
+		// fails with HTTP 500 on playlist browse; use a copy with AndroidClient.
 		cp := *c
 		cp.client = &AndroidClient
 		playlistClient = &cp
@@ -570,12 +659,18 @@ func (c *Client) GetStreamURLContext(ctx context.Context, video *Video, format *
 
 	c.assureClient()
 
+	var videoID, playerPath string
+	if video != nil {
+		videoID = video.ID
+		playerPath = video.playerPath
+	}
+
 	if format.URL != "" {
 		if c.client.AndroidVersion > 0 {
 			return format.URL, nil
 		}
 
-		return c.unThrottle(ctx, video.ID, format.URL)
+		return c.unThrottle(ctx, videoID, playerPath, format.URL)
 	}
 
 	// TODO: check rest of this function, is it redundant?
@@ -585,7 +680,7 @@ func (c *Client) GetStreamURLContext(ctx context.Context, video *Video, format *
 		return "", ErrCipherNotFound
 	}
 
-	uri, err := c.decipherURL(ctx, video.ID, cipher)
+	uri, err := c.decipherURL(ctx, videoID, playerPath, cipher)
 	if err != nil {
 		return "", err
 	}
@@ -724,7 +819,12 @@ func (c *Client) getVisitorId() (string, error) {
 func (c *Client) refreshVisitorId() error {
 	const sep = "\nytcfg.set("
 
-	req, err := http.NewRequest(http.MethodGet, "https://www.youtube.com", nil)
+	visitorURL := "https://www.youtube.com"
+	if c.client != nil && c.client.Name == TVClient.Name {
+		visitorURL = "https://www.youtube.com/tv"
+	}
+
+	req, err := http.NewRequest(http.MethodGet, visitorURL, nil)
 	if err != nil {
 		return err
 	}
