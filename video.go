@@ -27,6 +27,8 @@ type Video struct {
 	DASHManifestURL string // URI of the DASH manifest file
 	HLSManifestURL  string // URI of the HLS manifest file
 	CaptionTracks   []CaptionTrack
+
+	playerPath string
 }
 
 func (v *Video) parseVideoInfo(body []byte) error {
