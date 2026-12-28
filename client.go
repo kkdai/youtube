@@ -64,12 +64,29 @@ type Client struct {
 
 	consentID string
 
-	visitorId struct {
-		value   string
-		updated time.Time
-	}
+	visitorId visitorIdCache
 
+	signedIn bool
+	session  tvSession
+
+	nowFunc      func() time.Time
 	retryBackoff func(attempt int) time.Duration
+}
+
+type visitorIdCache struct {
+	value   string
+	updated time.Time
+}
+
+func (c *Client) now() time.Time {
+	if c.nowFunc != nil {
+		return c.nowFunc()
+	}
+	return time.Now()
+}
+
+func (c *Client) isSignedInTV() bool {
+	return c.signedIn && c.client != nil && c.client.Name == TVClient.Name
 }
 
 func (c *Client) assureClient() {
@@ -338,6 +355,11 @@ func (c *Client) videoDataByInnertubeWithPlayer(ctx context.Context, id string) 
 		playerPath string
 	)
 	if c.client.Name == TVClient.Name {
+		if c.isSignedInTV() {
+			if _, err := c.getVisitorId(ctx); err != nil {
+				return nil, "", err
+			}
+		}
 		var (
 			cfg playerConfig
 			err error
@@ -461,10 +483,17 @@ func (c *Client) GetPlaylistContext(ctx context.Context, url string) (*Playlist,
 		// fails with HTTP 500 on playlist browse; use a copy with AndroidClient.
 		cp := *c
 		cp.client = &AndroidClient
+		if c.signedIn {
+			cp.signedIn = false
+			cp.visitorId = visitorIdCache{}
+			cp.session = tvSession{}
+		}
 		playlistClient = &cp
 		defer func() {
 			c.consentID = cp.consentID
-			c.visitorId = cp.visitorId
+			if !c.signedIn {
+				c.visitorId = cp.visitorId
+			}
 		}()
 	}
 
@@ -688,14 +717,21 @@ func (c *Client) GetStreamURLContext(ctx context.Context, video *Video, format *
 	return uri, err
 }
 
-// SetCookiesFromFile loads cookies from a Netscape-format cookie file into a
-// cookie jar and replaces HTTPClient with a copy using that jar. Only cookies
-// for youtube.com (and its subdomains) are loaded. Note that the default
-// VisionOSClient does not use account sign-in, so cookies alone will not unlock
-// videos that require authentication.
+// SetCookiesFromFile loads YouTube login cookies from a Netscape-format cookie
+// file into a cookie jar, replaces HTTPClient with a copy using that jar, and
+// switches the Client to sign in with TVClient. Only cookies for youtube.com
+// (and its subdomains) are loaded; the file must contain LOGIN_INFO and at
+// least one SAPISID cookie for https://www.youtube.com/.
+//
+// Because TVClient serves encrypted stream URLs, the first download in a
+// process preprocesses the player script, taking several seconds of CPU and
+// temporarily up to about 2 GB of memory; subsequent downloads reuse it.
 func (c *Client) SetCookiesFromFile(path string) error {
 	jar, err := readCookies(path)
 	if err != nil {
+		return err
+	}
+	if err := validateYouTubeLoginJar(jar); err != nil {
 		return err
 	}
 
@@ -704,7 +740,24 @@ func (c *Client) SetCookiesFromFile(path string) error {
 		httpClient = *c.HTTPClient
 	}
 	httpClient.Jar = jar
+	prevCheckRedirect := httpClient.CheckRedirect
+	httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !isYouTubeAuthTarget(req.URL) {
+			stripAuthHeaders(req.Header)
+		}
+		if prevCheckRedirect != nil {
+			return prevCheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
 	c.HTTPClient = &httpClient
+	c.client = &TVClient
+	c.signedIn = true
+	c.visitorId = visitorIdCache{}
+	c.session = tvSession{}
 
 	return nil
 }
@@ -717,7 +770,9 @@ func (c *Client) httpDo(req *http.Request) (*http.Response, error) {
 	}
 
 	req.Header.Set("User-Agent", c.client.UserAgent)
-	req.Header.Set("Origin", "https://youtube.com")
+	if req.Header.Get("Origin") == "" {
+		req.Header.Set("Origin", "https://youtube.com")
+	}
 	req.Header.Set("Sec-Fetch-Mode", "navigate")
 
 	c.assureConsentID()
@@ -802,15 +857,27 @@ func (c *Client) httpPost(ctx context.Context, url string, body any) (*http.Resp
 		return nil, err
 	}
 
-	req.Header.Set("X-Youtube-Client-Name", "3")
+	clientName := "3"
+	if c.client.Name == TVClient.Name {
+		clientName = "7"
+	}
+	req.Header.Set("X-Youtube-Client-Name", clientName)
 	req.Header.Set("X-Youtube-Client-Version", c.client.Version)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 
-	if xgoogvisitorid, err := c.getVisitorId(); err != nil {
+	if xgoogvisitorid, err := c.getVisitorId(ctx); err != nil {
 		return nil, err
 	} else {
 		req.Header.Set("x-goog-visitor-id", xgoogvisitorid)
+	}
+
+	if c.isSignedInTV() && isYouTubeAuthTarget(req.URL) {
+		var jar http.CookieJar
+		if c.HTTPClient != nil {
+			jar = c.HTTPClient.Jar
+		}
+		applyCookieAuthHeaders(req.Header, jar, c.session, youtubeOrigin, c.now())
 	}
 
 	resp, err := c.httpDo(req)
@@ -828,16 +895,16 @@ func (c *Client) httpPost(ctx context.Context, url string, body any) (*http.Resp
 
 var VisitorIdMaxAge = 10 * time.Hour
 
-func (c *Client) getVisitorId() (string, error) {
+func (c *Client) getVisitorId(ctx context.Context) (string, error) {
 	var err error
-	if c.visitorId.value == "" || time.Since(c.visitorId.updated) > VisitorIdMaxAge {
-		err = c.refreshVisitorId()
+	if c.visitorId.value == "" || c.now().Sub(c.visitorId.updated) > VisitorIdMaxAge || (c.isSignedInTV() && !c.session.loggedIn) {
+		err = c.refreshVisitorId(ctx)
 	}
 
 	return c.visitorId.value, err
 }
 
-func (c *Client) refreshVisitorId() error {
+func (c *Client) refreshVisitorId(ctx context.Context) error {
 	const sep = "\nytcfg.set("
 
 	visitorURL := "https://www.youtube.com"
@@ -845,7 +912,7 @@ func (c *Client) refreshVisitorId() error {
 		visitorURL = "https://www.youtube.com/tv"
 	}
 
-	req, err := http.NewRequest(http.MethodGet, visitorURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, visitorURL, nil)
 	if err != nil {
 		return err
 	}
@@ -861,6 +928,11 @@ func (c *Client) refreshVisitorId() error {
 	}
 	_, data1, found := strings.Cut(string(data), sep)
 	if !found {
+		if c.isSignedInTV() {
+			c.visitorId = visitorIdCache{}
+			c.session = tvSession{}
+			return errors.New("unable to read the sign-in state from YouTube")
+		}
 		return err
 	}
 	var value struct {
@@ -869,16 +941,56 @@ func (c *Client) refreshVisitorId() error {
 				VisitorData string
 			}
 		} `json:"INNERTUBE_CONTEXT"`
+		VisitorData        string          `json:"VISITOR_DATA"`
+		LoggedIn           *bool           `json:"LOGGED_IN"`
+		SessionIndex       json.RawMessage `json:"SESSION_INDEX"`
+		DataSyncID         string          `json:"DATASYNC_ID"`
+		UserSessionID      string          `json:"USER_SESSION_ID"`
+		DelegatedSessionID string          `json:"DELEGATED_SESSION_ID"`
 	}
 	if err := json.NewDecoder(strings.NewReader(data1)).Decode(&value); err != nil {
 		return err
 	}
 
-	if c.visitorId.value, err = url.PathUnescape(value.InnertubeContext.Client.VisitorData); err != nil {
+	rawVisitorData := value.InnertubeContext.Client.VisitorData
+	if rawVisitorData == "" {
+		rawVisitorData = value.VisitorData
+	}
+	visitorData, err := url.PathUnescape(rawVisitorData)
+	if err != nil {
 		return err
 	}
 
-	c.visitorId.updated = time.Now()
+	if c.isSignedInTV() {
+		if value.LoggedIn == nil {
+			c.visitorId = visitorIdCache{}
+			c.session = tvSession{}
+			return errors.New("unable to read the sign-in state from YouTube")
+		}
+		if !*value.LoggedIn {
+			c.visitorId = visitorIdCache{}
+			c.session = tvSession{}
+			return ErrCookiesNotSignedIn
+		}
+		delegated, user := parseDataSyncID(value.DataSyncID)
+		if value.DelegatedSessionID != "" {
+			delegated = value.DelegatedSessionID
+		}
+		if value.UserSessionID != "" {
+			user = value.UserSessionID
+		}
+		idx, hasIdx := parseSessionIndex(value.SessionIndex)
+		c.session = tvSession{
+			loggedIn:           true,
+			sessionIndex:       idx,
+			hasSessionIndex:    hasIdx,
+			userSessionID:      user,
+			delegatedSessionID: delegated,
+		}
+	}
+
+	c.visitorId.value = visitorData
+	c.visitorId.updated = c.now()
 	return nil
 }
 

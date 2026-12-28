@@ -45,7 +45,7 @@ func init() {
 
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.youtubedr.yaml)")
 	rootCmd.PersistentFlags().StringVar(&logLevel, "log-level", "info", "Set log level (error/warn/info/debug)")
-	rootCmd.PersistentFlags().StringVar(&cookiesPath, "cookies", "", "path to Netscape cookies file (experimental; see https://everything.curl.dev/http/cookies/fileformat)")
+	rootCmd.PersistentFlags().StringVar(&cookiesPath, "cookies", "", "path to Netscape cookies file to sign in with TVClient (first download uses ~2 GB RAM and a few seconds of CPU)")
 	rootCmd.PersistentFlags().BoolVar(&insecureSkipVerify, "insecure", false, "Skip TLS server certificate verification")
 }
 

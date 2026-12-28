@@ -2,6 +2,9 @@ package youtube
 
 import (
 	"bufio"
+	"crypto/sha1" //nolint:gosec // SAPISIDHASH requires SHA-1 per YouTube protocol.
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +19,24 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-const httpOnlyPrefix = "#HttpOnly_"
+const (
+	httpOnlyPrefix = "#HttpOnly_"
+	youtubeOrigin  = "https://www.youtube.com"
+)
+
+var youtubeOriginURL = &url.URL{
+	Scheme: "https",
+	Host:   "www.youtube.com",
+	Path:   "/",
+}
+
+type tvSession struct {
+	loggedIn           bool
+	sessionIndex       int
+	hasSessionIndex    bool
+	userSessionID      string
+	delegatedSessionID string
+}
 
 type parsedCookie struct {
 	host   string
@@ -171,5 +191,148 @@ func parseCookieBool(s string) (bool, error) {
 		return false, nil
 	default:
 		return false, errors.New("invalid boolean")
+	}
+}
+
+func validateYouTubeLoginJar(jar http.CookieJar) error {
+	var hasLoginInfo, hasSAPISID bool
+	for _, c := range jar.Cookies(youtubeOriginURL) {
+		if c.Value == "" {
+			continue
+		}
+		switch c.Name {
+		case "LOGIN_INFO":
+			hasLoginInfo = true
+		case "SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID":
+			hasSAPISID = true
+		}
+	}
+
+	switch {
+	case !hasLoginInfo && !hasSAPISID:
+		return errors.New("cookie file has no YouTube login (missing LOGIN_INFO and SAPISID/__Secure-1PAPISID/__Secure-3PAPISID)")
+	case !hasLoginInfo:
+		return errors.New("cookie file has no YouTube login (missing LOGIN_INFO)")
+	case !hasSAPISID:
+		return errors.New("cookie file has no YouTube login (missing SAPISID, __Secure-1PAPISID, or __Secure-3PAPISID)")
+	default:
+		return nil
+	}
+}
+
+func getSIDCookies(jar http.CookieJar) (sapisid, sapisid1p, sapisid3p string) {
+	if jar == nil {
+		return "", "", ""
+	}
+	for _, c := range jar.Cookies(youtubeOriginURL) {
+		if c.Value == "" {
+			continue
+		}
+		switch c.Name {
+		case "SAPISID":
+			sapisid = c.Value
+		case "__Secure-1PAPISID":
+			sapisid1p = c.Value
+		case "__Secure-3PAPISID":
+			sapisid3p = c.Value
+		}
+	}
+	if sapisid == "" {
+		sapisid = sapisid3p
+	}
+	return sapisid, sapisid1p, sapisid3p
+}
+
+func makeSIDAuthorization(scheme, sid, origin, userSessionID string, ts int64) string {
+	tsStr := strconv.FormatInt(ts, 10)
+	var input string
+	if userSessionID != "" {
+		input = userSessionID + " " + tsStr + " " + sid + " " + origin
+	} else {
+		input = tsStr + " " + sid + " " + origin
+	}
+	sum := sha1.Sum([]byte(input)) //nolint:gosec // SAPISIDHASH requires SHA-1 per YouTube protocol.
+	hashHex := hex.EncodeToString(sum[:])
+	if userSessionID != "" {
+		return scheme + " " + tsStr + "_" + hashHex + "_u"
+	}
+	return scheme + " " + tsStr + "_" + hashHex
+}
+
+func sidAuthorizationHeader(jar http.CookieJar, origin, userSessionID string, now time.Time) string {
+	sapisid, sapisid1p, sapisid3p := getSIDCookies(jar)
+	ts := now.Unix()
+	schemes := [3]struct {
+		name string
+		sid  string
+	}{
+		{"SAPISIDHASH", sapisid},
+		{"SAPISID1PHASH", sapisid1p},
+		{"SAPISID3PHASH", sapisid3p},
+	}
+
+	var auths []string
+	for _, s := range schemes {
+		if s.sid != "" {
+			auths = append(auths, makeSIDAuthorization(s.name, s.sid, origin, userSessionID, ts))
+		}
+	}
+	return strings.Join(auths, " ")
+}
+
+func parseDataSyncID(dataSyncID string) (delegated, user string) {
+	if dataSyncID == "" {
+		return "", ""
+	}
+	first, second, _ := strings.Cut(dataSyncID, "||")
+	if second != "" {
+		return first, second
+	}
+	return "", first
+}
+
+func parseSessionIndex(raw json.RawMessage) (int, bool) {
+	if len(raw) == 0 {
+		return 0, false
+	}
+	var n int
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return n, true
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil && s != "" {
+		if parsed, err := strconv.Atoi(s); err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
+
+func isYouTubeAuthTarget(u *url.URL) bool {
+	return u != nil && strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Host, "www.youtube.com")
+}
+
+func stripAuthHeaders(h http.Header) {
+	h.Del("Authorization")
+	h.Del("X-Origin")
+	h.Del("X-Goog-AuthUser")
+	h.Del("X-Goog-PageId")
+	h.Del("X-Youtube-Bootstrap-Logged-In")
+}
+
+func applyCookieAuthHeaders(h http.Header, jar http.CookieJar, session tvSession, origin string, now time.Time) {
+	h.Set("Origin", origin)
+	if session.delegatedSessionID != "" {
+		h.Set("X-Goog-PageId", session.delegatedSessionID)
+	}
+	if session.delegatedSessionID != "" || session.hasSessionIndex {
+		h.Set("X-Goog-AuthUser", strconv.Itoa(session.sessionIndex))
+	}
+	if auth := sidAuthorizationHeader(jar, origin, session.userSessionID, now); auth != "" {
+		h.Set("Authorization", auth)
+		h.Set("X-Origin", origin)
+	}
+	if session.loggedIn {
+		h.Set("X-Youtube-Bootstrap-Logged-In", "true")
 	}
 }
