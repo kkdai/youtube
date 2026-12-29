@@ -27,6 +27,7 @@ type Video struct {
 	DASHManifestURL string // URI of the DASH manifest file
 	HLSManifestURL  string // URI of the HLS manifest file
 	CaptionTracks   []CaptionTrack
+	IsLiveNow       bool
 
 	playerPath string
 }
@@ -129,6 +130,8 @@ func (v *Video) extractDataFromPlayerResponse(prData playerResponseData) error {
 	if profileURL, err := url.Parse(prData.Microformat.PlayerMicroformatRenderer.OwnerProfileURL); err == nil && len(profileURL.Path) > 1 {
 		v.ChannelHandle = profileURL.Path[1:]
 	}
+
+	v.IsLiveNow = prData.Microformat.PlayerMicroformatRenderer.LiveBroadcastDetails.IsLiveNow
 
 	// Assign Streams
 	v.Formats = append(prData.StreamingData.Formats, prData.StreamingData.AdaptiveFormats...)
