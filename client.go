@@ -209,6 +209,9 @@ func fillEmptyVideoMetadata(v, src *Video) {
 	if len(v.CaptionTracks) == 0 {
 		v.CaptionTracks = src.CaptionTracks
 	}
+	if !v.IsLiveNow {
+		v.IsLiveNow = src.IsLiveNow
+	}
 }
 
 type innertubeRequest struct {

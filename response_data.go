@@ -70,18 +70,21 @@ type playerResponseData struct {
 			Description struct {
 				SimpleText string `json:"simpleText"`
 			} `json:"description"`
-			LengthSeconds      string   `json:"lengthSeconds"`
-			OwnerProfileURL    string   `json:"ownerProfileUrl"`
-			ExternalChannelID  string   `json:"externalChannelId"`
-			IsFamilySafe       bool     `json:"isFamilySafe"`
-			AvailableCountries []string `json:"availableCountries"`
-			IsUnlisted         bool     `json:"isUnlisted"`
-			HasYpcMetadata     bool     `json:"hasYpcMetadata"`
-			ViewCount          string   `json:"viewCount"`
-			Category           string   `json:"category"`
-			PublishDate        string   `json:"publishDate"`
-			OwnerChannelName   string   `json:"ownerChannelName"`
-			UploadDate         string   `json:"uploadDate"`
+			LengthSeconds        string   `json:"lengthSeconds"`
+			OwnerProfileURL      string   `json:"ownerProfileUrl"`
+			ExternalChannelID    string   `json:"externalChannelId"`
+			IsFamilySafe         bool     `json:"isFamilySafe"`
+			AvailableCountries   []string `json:"availableCountries"`
+			IsUnlisted           bool     `json:"isUnlisted"`
+			HasYpcMetadata       bool     `json:"hasYpcMetadata"`
+			ViewCount            string   `json:"viewCount"`
+			Category             string   `json:"category"`
+			PublishDate          string   `json:"publishDate"`
+			OwnerChannelName     string   `json:"ownerChannelName"`
+			UploadDate           string   `json:"uploadDate"`
+			LiveBroadcastDetails struct {
+				IsLiveNow bool `json:"isLiveNow"`
+			} `json:"liveBroadcastDetails"`
 		} `json:"playerMicroformatRenderer"`
 	} `json:"microformat"`
 }
