@@ -13,8 +13,9 @@ import (
 )
 
 var (
-	cfgFile  string
-	logLevel string
+	cfgFile     string
+	logLevel    string
+	cookiesPath string
 )
 
 // rootCmd represents the base command when called without any subcommands
@@ -44,6 +45,7 @@ func init() {
 
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.youtubedr.yaml)")
 	rootCmd.PersistentFlags().StringVar(&logLevel, "log-level", "info", "Set log level (error/warn/info/debug)")
+	rootCmd.PersistentFlags().StringVar(&cookiesPath, "cookies", "", "path to Netscape cookies file to sign in with TVClient (first download uses ~2 GB RAM and a few seconds of CPU)")
 	rootCmd.PersistentFlags().BoolVar(&insecureSkipVerify, "insecure", false, "Skip TLS server certificate verification")
 }
 
@@ -84,7 +86,7 @@ func applyConfigFlags(cmd *cobra.Command, v *viper.Viper) error {
 		if raw := v.Get(f.Name); raw != nil {
 			val = fmt.Sprintf("%v", raw)
 		}
-		if f.Name == "directory" {
+		if f.Name == "directory" || f.Name == "cookies" {
 			expanded, err := expandHomeDir(val)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("config %q: %w", f.Name, err))

@@ -17,6 +17,7 @@ const (
 	ErrBotCheck                   = constError("youtube requires a sign-in to confirm you're not a bot")
 	ErrRateLimited                = constError("youtube rate limited the requests")
 	ErrInvalidPlaylist            = constError("no playlist detected or invalid playlist ID")
+	ErrCookiesNotSignedIn         = constError("youtube cookies are not signed in; they may have expired or been rotated, please export them again")
 )
 
 type constError string

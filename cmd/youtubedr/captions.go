@@ -64,7 +64,10 @@ func checkCaptionFormat(format string) error {
 }
 
 func runCaptions(videoArg string) error {
-	dl := getDownloader()
+	dl, err := getDownloader()
+	if err != nil {
+		return err
+	}
 	video, err := dl.GetVideo(videoArg)
 	if err != nil {
 		return err

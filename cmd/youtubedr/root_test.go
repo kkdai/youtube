@@ -126,20 +126,52 @@ func TestApplyConfigFlags_DirectoryExpandsHome(t *testing.T) {
 	t.Setenv("HOME", home)
 
 	cfgPath := filepath.Join(t.TempDir(), "youtubedr.yaml")
-	require.NoError(t, os.WriteFile(cfgPath, []byte("directory: ~/Downloads\nmimetype: ~/not-a-dir\n"), 0o600))
+	require.NoError(t, os.WriteFile(cfgPath, []byte("directory: ~/Downloads\ncookies: ~/cookies.txt\nmimetype: ~/not-a-dir\n"), 0o600))
 
 	v := viper.New()
 	v.SetConfigFile(cfgPath)
 	require.NoError(t, v.ReadInConfig())
 
-	var gotDir, gotMime string
+	var gotDir, gotCookies, gotMime string
 	cmd := &cobra.Command{Use: "download"}
 	cmd.Flags().StringVarP(&gotDir, "directory", "d", ".", "")
+	cmd.Flags().StringVar(&gotCookies, "cookies", "", "")
 	cmd.Flags().StringVarP(&gotMime, "mimetype", "m", "", "")
 
 	require.NoError(t, applyConfigFlags(cmd, v))
 	require.Equal(t, filepath.Join(home, "Downloads"), gotDir)
+	require.Equal(t, filepath.Join(home, "cookies.txt"), gotCookies)
 	require.Equal(t, "~/not-a-dir", gotMime)
+}
+
+func TestApplyConfigFlags_CookiesFlagOverridesConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	cfgPath := filepath.Join(t.TempDir(), "youtubedr.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("cookies: ~/from-config.txt\n"), 0o600))
+
+	v := viper.New()
+	v.SetConfigFile(cfgPath)
+	require.NoError(t, v.ReadInConfig())
+
+	var gotCookies string
+	root := &cobra.Command{
+		Use: "youtubedr",
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			return applyConfigFlags(cmd, v)
+		},
+	}
+	root.PersistentFlags().StringVar(&gotCookies, "cookies", "", "")
+	sub := &cobra.Command{
+		Use:  "info",
+		RunE: func(_ *cobra.Command, _ []string) error { return nil },
+	}
+	root.AddCommand(sub)
+
+	root.SetArgs([]string{"info", "--cookies", "/explicit/cookies.txt"})
+	require.NoError(t, root.Execute())
+	require.Equal(t, "/explicit/cookies.txt", gotCookies)
 }
 
 func TestLoadConfig(t *testing.T) {

@@ -1,10 +1,17 @@
 package main
 
 import (
+	"io"
+	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kkdai/youtube/v2"
+	ytdl "github.com/kkdai/youtube/v2/downloader"
 	"github.com/stretchr/testify/require"
 )
 
@@ -196,4 +203,124 @@ func TestSelectFormat_NumericItag(t *testing.T) {
 			require.Equal(t, tc.wantLang, got.LanguageDisplayName())
 		})
 	}
+}
+
+func TestGetDownloader_Cookies(t *testing.T) {
+	origDownloader := downloader
+	origCookiesPath := cookiesPath
+	origLogLevel := logLevel
+	t.Cleanup(func() {
+		downloader = origDownloader
+		cookiesPath = origCookiesPath
+		logLevel = origLogLevel
+	})
+
+	t.Run("missing cookie file returns error without caching downloader", func(t *testing.T) {
+		downloader = nil
+		logLevel = "error"
+		cookiesPath = filepath.Join(t.TempDir(), "missing.txt")
+
+		dl, err := getDownloader()
+		require.Error(t, err)
+		require.Nil(t, dl)
+		require.Nil(t, downloader)
+	})
+
+	t.Run("valid cookie file configures jar without mutating DefaultClient", func(t *testing.T) {
+		downloader = nil
+		logLevel = "error"
+		origDefaultJar := http.DefaultClient.Jar
+
+		cookieFile := filepath.Join(t.TempDir(), "cookies.txt")
+		require.NoError(t, os.WriteFile(cookieFile, []byte(
+			".youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tfake-cli-login\n"+
+				".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tfake-cli-sid\n",
+		), 0o600))
+		cookiesPath = cookieFile
+
+		dl, err := getDownloader()
+		require.NoError(t, err)
+		require.NotNil(t, dl)
+		require.NotNil(t, dl.HTTPClient.Jar)
+		require.Equal(t, origDefaultJar, http.DefaultClient.Jar)
+
+		u, err := url.Parse("https://www.youtube.com/watch?v=test")
+		require.NoError(t, err)
+		cookies := dl.HTTPClient.Jar.Cookies(u)
+		got := make(map[string]string, len(cookies))
+		for _, c := range cookies {
+			got[c.Name] = c.Value
+		}
+		require.Equal(t, map[string]string{
+			"LOGIN_INFO": "fake-cli-login",
+			"SAPISID":    "fake-cli-sid",
+		}, got)
+	})
+}
+
+func TestCLI_CookiesErrorsAndExitCode(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "youtubedr")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	buildOut, err := build.CombinedOutput()
+	require.NoError(t, err, "go build failed: %s", string(buildOut))
+
+	t.Run("cookie file without login exits 1 without leaking values", func(t *testing.T) {
+		cookieFile := filepath.Join(t.TempDir(), "no-login.txt")
+		require.NoError(t, os.WriteFile(cookieFile, []byte(".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tSECRET_CLI_VALUE\n"), 0o600))
+
+		cmd := exec.Command(bin, "info", "--cookies", cookieFile, "T9lV5-wbPqw")
+		out, err := cmd.CombinedOutput()
+		var exitErr *exec.ExitError
+		require.ErrorAs(t, err, &exitErr)
+		require.Equal(t, 1, exitErr.ExitCode())
+		require.Contains(t, string(out), "no YouTube login")
+		require.NotContains(t, string(out), "SECRET_CLI_VALUE")
+	})
+
+	t.Run("expired cookies return ErrCookiesNotSignedIn and exit 1", func(t *testing.T) {
+		cookieFile := filepath.Join(t.TempDir(), "fake-login.txt")
+		require.NoError(t, os.WriteFile(cookieFile, []byte(
+			".youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tfake-login\n"+
+				".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tfake-sapisid\n",
+		), 0o600))
+
+		cmd := exec.Command(os.Args[0], "-test.run=^TestCLI_ExpiredCookiesHelper$")
+		cmd.Env = append(os.Environ(),
+			"YOUTUBEDR_CLI_HELPER=1",
+			"YOUTUBEDR_HELPER_COOKIES="+cookieFile,
+		)
+		out, err := cmd.CombinedOutput()
+		var exitErr *exec.ExitError
+		require.ErrorAs(t, err, &exitErr)
+		require.Equal(t, 1, exitErr.ExitCode())
+		require.Contains(t, string(out), youtube.ErrCookiesNotSignedIn.Error())
+	})
+}
+
+type cliRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f cliRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestCLI_ExpiredCookiesHelper(t *testing.T) {
+	if os.Getenv("YOUTUBEDR_CLI_HELPER") != "1" {
+		return
+	}
+	dl := &ytdl.Downloader{}
+	dl.HTTPClient = &http.Client{
+		Transport: cliRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("\nytcfg.set({\"INNERTUBE_CONTEXT\":{\"client\":{\"visitorData\":\"tv-vis\"}},\"LOGGED_IN\":false});")),
+			}, nil
+		}),
+	}
+	if err := dl.SetCookiesFromFile(os.Getenv("YOUTUBEDR_HELPER_COOKIES")); err != nil {
+		exitOnError(err)
+	}
+	downloader = dl
+	rootCmd.SetArgs([]string{"info", "T9lV5-wbPqw"})
+	exitOnError(rootCmd.Execute())
 }

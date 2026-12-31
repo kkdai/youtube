@@ -60,7 +60,12 @@ func downloadArg(arg string) error {
 		return errors.New("cannot output playlist to stdout (-o -)")
 	}
 
-	playlist, err := getDownloader().GetPlaylist(id)
+	dl, err := getDownloader()
+	if err != nil {
+		return err
+	}
+
+	playlist, err := dl.GetPlaylist(id)
 	if err != nil {
 		return err
 	}

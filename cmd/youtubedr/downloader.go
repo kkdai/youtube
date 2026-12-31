@@ -32,9 +32,9 @@ func addVideoSelectionFlags(flagSet *pflag.FlagSet) {
 	flagSet.StringVarP(&language, "language", "l", "", "Language to filter")
 }
 
-func getDownloader() *ytdl.Downloader {
+func getDownloader() (*ytdl.Downloader, error) {
 	if downloader != nil {
-		return downloader
+		return downloader, nil
 	}
 
 	proxyFunc := proxyConfigFromEnvironment().ProxyFunc()
@@ -62,18 +62,28 @@ func getDownloader() *ytdl.Downloader {
 		}
 	}
 
-	downloader = &ytdl.Downloader{
+	dl := &ytdl.Downloader{
 		OutputDir: outputDir,
 	}
-	downloader.HTTPClient = &http.Client{Transport: httpTransport}
-	downloader.ChunkSize = youtube.Size2Mb
-	downloader.MaxRoutines = 4
+	dl.HTTPClient = &http.Client{Transport: httpTransport}
+	dl.ChunkSize = youtube.Size2Mb
+	dl.MaxRoutines = 4
 
-	return downloader
+	if cookiesPath != "" {
+		if err := dl.SetCookiesFromFile(cookiesPath); err != nil {
+			return nil, fmt.Errorf("unable to read cookie file: %w", err)
+		}
+	}
+
+	downloader = dl
+	return downloader, nil
 }
 
 func getVideoWithFormat(videoID string) (*youtube.Video, *youtube.Format, error) {
-	dl := getDownloader()
+	dl, err := getDownloader()
+	if err != nil {
+		return nil, nil, err
+	}
 	video, err := dl.GetVideo(videoID)
 	if err != nil {
 		return nil, nil, err
